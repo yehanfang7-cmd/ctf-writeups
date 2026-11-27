@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"sentinel/internal/bait"
 	"sentinel/internal/core"
 	"sentinel/internal/license"
 	"sentinel/internal/vmp"
@@ -26,6 +27,7 @@ func main() {
 		info   = flag.Bool("info", false, "print build hardening info and exit")
 	)
 	flag.Parse()
+	_ = bait.Touch() // layer 0 experiment; no-op in the default build
 
 	if *info {
 		fmt.Printf("sentinel demo\n")

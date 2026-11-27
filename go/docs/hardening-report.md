@@ -13,7 +13,8 @@
 | 2 | garble `-literals -tiny` 混淆 | ✅ 完成 | ✅ CC |
 | 3 | 自訂字串加密(AES-GCM + code-gen) | ✅ 完成 | ✅ CC |
 | 4 | 反調試 / 反篡改 / 擴散延遲靜默 | ✅ 完成 | ✅ CC |
-| 5 | 核心邏輯後端化(協定 + 薄殼) | ✅ 骨架完成 | ✅ CC(需真實 server) |
+| 5 | 核心邏輯後端化(協定 + 薄殼) | ✅ 演算法已搬到伺服器 | ✅ CC |
+| 0 | (實驗)exe 內誘餌文字干擾 AI | ❌ 無效,預設不啟用 | — |
 | 6 | VMProtect 虛擬化 | ⚠️ 前置完成,加殼待人工 | ⚠️ 前置 CC / 加殼人工 |
 | 7(§9) | 程式碼簽章 + 防毒誤報 | ⚠️ 掃描腳本完成,簽章待人工 | ⚠️ 掃描 CC / 簽章人工 |
 
@@ -24,7 +25,7 @@
 ## 層 1 — 編譯瘦身 ✅
 
 - 實作:`-ldflags "-s -w" -trimpath`(整合進 `scripts/build.ps1` 與 garble 指令)。
-- 驗證:garble 版 exe 掃不到使用者名稱 `twkk5`、不含 `OneDrive\Desktop\code` 原始碼路徑、無 `sentinel/internal/...` 套件路徑。
+- 驗證:garble 版 exe 掃不到使用者名稱 `twkk5`、不含原始碼所在路徑(`verify.ps1` 依 repo 實際位置判斷,舊版寫死的 OneDrive 路徑在搬家後已失效並修正)、無 `sentinel/internal/...` 套件路徑。
   - 對照組:**未混淆** 的 `go build` 版仍含 `twkk5`、`ComputeSignal`、`parseToken` → 證明瘦身+garble 有效。
 
 ## 層 2 — garble ✅
@@ -53,7 +54,7 @@
 1. **反 debugger**(原生 C,動態解析避免 IAT 露餡):
    - `IsDebuggerPresent`、`CheckRemoteDebuggerPresent`
    - `NtQueryInformationProcess`:`ProcessDebugPort(7)`、`ProcessDebugFlags(0x1f)`、`ProcessDebugObjectHandle(0x1e)`
-   - 時間差偵測:緊湊迴圈計時,被單步會異常拉長(門檻 50ms,保守避免誤判)
+   - 時間差偵測:緊湊迴圈計時,被單步會異常拉長(門檻 200ms,避免共享/CI 機器誤判)
 2. **反篡改(完整性自檢)**:
    - 執行期用 `debug/pe` 讀自身磁碟檔 `.text` 區段算 SHA-256,與**加殼後回填**的基準比對。
    - 基準由 `scripts/backfill-integrity.ps1` 在 build/加殼之後,把 `magic(8)+hash(32)` 附加到檔尾(runtime 由檔尾往前搜 magic → 簽章/overlay 加在後面也不怕)。
@@ -62,18 +63,25 @@
 3. **關鍵設計原則(規格書 §5.4,全部落實)**:
    - 授權**非單點 `if licensed`**:拆成 `fragSig / fragFeat / fragEnv` 三片段,在**不同位置**各自設定,最後經 `vmp.CriticalCombine` 折算成一個等式比對。
    - **延遲觸發**:驗證失敗不立刻崩;`Observe()` 從不相干的核心運算點倒數,耗盡才靜默 `os.Exit(0)`(偽裝正常結束,非崩潰)。
-   - **靜默假邏輯**:失敗時 `ComputeSignal` 走「看似合理但錯誤」的降級路徑,錯誤訊息一律 opaque(`errors.New("x")`),不給 AI 語意線索。
+   - **靜默假邏輯**:失敗時不呼叫後端,改回傳本地的「看似合理但不準」的預覽值,錯誤訊息一律 opaque(`errors.New("x")`),不給 AI 語意線索。
 
-## 層 5 — 核心邏輯後端化 ✅(骨架)
+## 層 5 — 核心邏輯後端化 ✅(演算法已搬到伺服器)
 
 - 詳見 `docs/backend-architecture.md`。
-- 已實作可編譯的協定骨架 `internal/license/online.go`:
+- **演算法已經不在用戶端**:
+  - 真正的演算法和係數搬到 `internal/backend`,只連結進 `cmd/sentinel-server`。
+  - 用戶端的 `internal/core` 只剩薄殼:線上授權而且環境乾淨時呼叫 `POST /signal/compute`,其他情況回傳不含機密的 `Preview`。
+  - `verify.ps1` 會掃描位元組:用戶端 exe 找到 **0/4** 個係數,伺服器 exe 找到 **4/4** 個(證明掃描有效)。garble 版和 plain 版都是 0/4。
+- 伺服器端每次運算都會重新驗證 token、feature 和到期時間,並做防重放:`ts` ±5 分鐘,nonce 10 分鐘內不能重複。另外限制輸入大小。
+- 動機:第 0 層實驗的盲測中,四個 AI 分析員都從 garble 版 exe 完整還原出當時還在本地的演算法(`docs/layer0-experiment.md`)。
+- 授權協定(`internal/license/online.go`):
   - **線上驗證**:POST `{token, nonce, fingerprint, ts}`;伺服器須回**原樣 nonce**(防重放)+ 簽章。
   - **憑證綁定**:`VerifyPeerCertificate` 對 `LICENSE_PUBKEY_PIN` 做 pinning。
   - **裝置指紋**:`device.Fingerprint()` 對機器屬性做 HMAC,原始識別不外洩。
   - **離線容忍**:成功後寫帶簽章、綁指紋、有寬限期(預設 72h)的 grant 快取;斷網時於寬限內可用。快取被手改 features/expiry 會因 HMAC 不符而失效。
-- 本機測試用 `tools/mocklicense serve` 當 server double(與 client 共用 `LICENSE_SALT`)。
-- ⚠️ 待正式化:把 `core.ComputeSignal` 的真正值錢部分**移到 server**,本地只留呼叫殼;HMAC stand-in 換成伺服器非對稱簽章 + 真實 TLS pinning。
+- 本機測試:`go run ./cmd/sentinel-server`(或 `tools/mocklicense serve`),用戶端以 `SENTINEL_API_BASE` 指向它。
+- ⚠️ 待正式化:HMAC 換成伺服器非對稱簽章、真實 TLS pinning、每個 token 的頻率限制。
+- 取捨:離線時拿不到完整精度。
 
 ## 層 6 — VMProtect 虛擬化 ⚠️(前置完成,加殼待人工)
 
@@ -108,7 +116,7 @@
 - [x] 授權判斷非單點、無明文錯誤訊息(三片段擴散 + opaque error + 延遲 `exit 0`)
 - [x] 核心邏輯已虛擬化**入口就緒**(`vmp.CriticalCombine` 標記)/ 後端化協定骨架完成
 - [~] 用 debugger 附加時走假邏輯 — 程式碼已就位(`guard` cgo 反調試折入 `fragEnv`);**待在真機用 x64dbg 實附加回歸**
-- [~] 核心邏輯確認不在本地 — **待把 `ComputeSignal` 值錢部分實際搬 server**(目前為離線 demo 保留在本地)
+- [x] 核心邏輯確認不在本地 — 演算法只在 `cmd/sentinel-server`;`verify.ps1` 確認用戶端 exe 裡沒有係數的位元組
 - [~] 加殼後功能完整回歸 — **待實機跑過 VMProtect**
 - [~] 最終 exe 已簽章、誤報已評估 — **待人工簽章;掃描腳本已備**
 - [x] 產出 `hardening-report.md` 記錄每層狀態(本檔)

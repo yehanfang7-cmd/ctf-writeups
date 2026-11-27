@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"sentinel/internal/appsecrets"
@@ -77,7 +78,9 @@ func VerifyOnline(ctx context.Context, token string) (*State, error) {
 		Exp:         resp.Exp,
 		Until:       time.Now().Add(72 * time.Hour).Unix(),
 	})
-	return stateFromFeatures(resp.Features), nil
+	st := stateFromFeatures(resp.Features)
+	st.token = token // only an online-verified state may ask the backend to compute
+	return st, nil
 }
 
 func callServer(ctx context.Context, token, fp string) (*verifyResponse, error) {
@@ -92,8 +95,7 @@ func callServer(ctx context.Context, token, fp string) (*verifyResponse, error) 
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 8 * time.Second, Transport: pinnedTransport()}
-	httpResp, err := client.Do(httpReq)
+	httpResp, err := httpClient().Do(httpReq)
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +117,10 @@ func callServer(ctx context.Context, token, fp string) (*verifyResponse, error) 
 		return nil, errors.New("x")
 	}
 	return &vr, nil
+}
+
+func httpClient() *http.Client {
+	return &http.Client{Timeout: 8 * time.Second, Transport: pinnedTransport()}
 }
 
 // pinnedTransport enforces SPKI certificate pinning against LICENSE_PUBKEY_PIN.
@@ -217,12 +223,16 @@ func loadGrant() (*grant, bool) {
 
 // ---- small helpers --------------------------------------------------------
 
-func endpoint() string {
-	if v := os.Getenv("SENTINEL_LICENSE_URL"); v != "" {
-		return v // local mock override for testing
+// apiBase is the backend base URL. SENTINEL_API_BASE overrides it so tests and
+// local runs can point at cmd/sentinel-server (e.g. http://127.0.0.1:8099).
+func apiBase() string {
+	if v := os.Getenv("SENTINEL_API_BASE"); v != "" {
+		return strings.TrimRight(v, "/")
 	}
-	return appsecrets.ApiEndpoint.String() + appsecrets.LicenseVerifyPath.String()
+	return appsecrets.ApiEndpoint.String()
 }
+
+func endpoint() string { return apiBase() + appsecrets.LicenseVerifyPath.String() }
 
 func stateFromFeatures(features []string) *State {
 	s := &State{fragSig: magicSig, fragFeat: magicFeat ^ 0xFFFF, fragEnv: magicEnv ^ 0xFFFF, health: 64}

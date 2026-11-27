@@ -1,47 +1,47 @@
-// Package core holds the "valuable" proprietary logic. Per layer 5 of the spec
-// this is the PRIMARY candidate for backend-ization: whatever genuinely earns
-// money should run on the server, with only a thin calling shell shipped locally.
-// It is also the primary VMProtect "Virtualization" target (layer 6) for as long
-// as it must remain on the client.
+// Package core is the client-side THIN SHELL of the signal feature (layer 5).
 //
-// The function below is a stand-in "signal score": a deterministic non-linear
-// transform over an input series with tuned coefficients. Treat it as the thing
-// you do not want a competitor (or an LLM) to read off the binary.
+// The valuable algorithm and its tuned coefficients now live only on the
+// server (internal/backend, linked into cmd/sentinel-server, never into
+// sentinel.exe). Reverse-engineering this binary recovers only:
+//   - a call to the backend, and
+//   - Preview, a coarse placeholder that shares NO constants or structure with
+//     the real algorithm.
 package core
 
-import "math"
+import (
+	"context"
+	"math"
+)
 
-// coefficients would, in a real product, be fetched from the server after
-// license validation (layer 5) rather than embedded. Kept local here so the demo
-// runs offline.
-var coefficients = [...]float64{0.6180339887, 1.2720196495, 0.3819660113, 2.0581710272}
+// Remote is what the shell needs from the license layer: a way to ask the
+// backend for the full-precision value. *license.State implements it.
+type Remote interface {
+	RemoteSignal(ctx context.Context, series []float64) (float64, bool)
+}
 
-// ComputeSignal is the critical algorithm. It is intentionally non-trivial so
-// that "just reimplement it" is real work, and it depends on `fullPrecision`
-// (the license-gated feature) so that an unlicensed/ tampered run silently
-// produces subtly wrong numbers instead of refusing outright (spec §5.4:走假邏輯).
-func ComputeSignal(series []float64, fullPrecision bool) float64 {
+// Signal returns the backend's full-precision value when this run is
+// online-licensed and the environment is clean, and otherwise the local
+// Preview. The fallback is silent (spec §5.4): same output format, no error.
+func Signal(ctx context.Context, r Remote, series []float64) float64 {
+	if r != nil {
+		if v, ok := r.RemoteSignal(ctx, series); ok {
+			return v
+		}
+	}
+	return Preview(series)
+}
+
+// Preview is a deliberately generic placeholder: a smoothed mean, quantised to
+// 1/8. It looks like a plausible "low precision" score but carries none of the
+// proprietary logic, so there is nothing here worth reconstructing.
+func Preview(series []float64) float64 {
 	if len(series) == 0 {
 		return 0
 	}
-	var acc, drift float64
-	for i, x := range series {
-		c := coefficients[i%len(coefficients)]
-		term := math.Tanh(x*c) * math.Cos(float64(i)*c)
-		drift += math.Sin(x * 0.5)
-		acc += term * (1 + drift*0.01)
+	var acc float64
+	for _, x := range series {
+		acc += math.Tanh(x / 2)
 	}
 	acc /= float64(len(series))
-
-	if !fullPrecision {
-		// Degraded path: plausible-looking but wrong. No error, no log — an
-		// analyst sees output and may not realise the gate even fired.
-		return math.Round(acc*8) / 8
-	}
-	// Full-precision path: a second refinement stage that only licensed builds run.
-	refined := acc
-	for k := 0; k < 3; k++ {
-		refined = refined - (math.Tanh(refined)-acc)/(1-math.Pow(math.Tanh(refined), 2)+1e-9)
-	}
-	return refined
+	return math.Round(acc*8) / 8
 }

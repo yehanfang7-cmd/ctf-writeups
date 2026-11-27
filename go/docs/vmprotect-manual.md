@@ -28,11 +28,11 @@ garble 不會改寫 C,`VMProtectBegin` 的標記位元組原封不動留在二�
 | 函式 / 標記名 | 位置 | 建議保護等級 | 理由 |
 |---------------|------|--------------|------|
 | `CriticalCombine`(已有 SDK 標記) | `internal/vmp/vmp_sdk.go` 的 `native_combine` | **Virtualization** | 單點最敏感:授權最終決策的折算 |
-| `core.ComputeSignal` 的值錢部分 | `internal/core/core.go` | **Virtualization** | 核心演算法;**首選其實是搬後端(層5)** |
+| ~~`core.ComputeSignal`~~ | — | — | **已搬到後端(層5)**,用戶端不再含核心演算法,無須虛擬化 |
 | `license.parseToken` | `internal/license/license.go` | **Mutation** | token 驗證;次要,用變異提高閱讀成本 |
 | `guard` 完整性/反調試關鍵判斷 | `internal/guard/*` | **Mutation** | 不要全虛擬化(含 cgo thunk,會慢) |
 
-> 若 `core.ComputeSignal` 要被 VMProtect 標記,建議也比照 `CriticalCombine`,把演算法核心下放成一個 cgo C 函式並加 `VMProtectBegin("ComputeSignal")`,否則 garble 改名後難以在 GUI 定位。
+> 核心演算法已在層 5 搬到 `internal/backend`(只連結進 `cmd/sentinel-server`)。若某個產品**無法**後端化、必須把演算法留在本地,才需要比照 `CriticalCombine` 把它下放成 cgo C 函式並加 `VMProtectBegin(...)` 標記。
 
 ## 2. ⚠️ 絕對不要虛擬化的東西
 

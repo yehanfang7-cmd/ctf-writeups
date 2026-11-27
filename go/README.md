@@ -6,12 +6,15 @@
 
 ## 專案是什麼
 
-`sentinel` 計算一個「signal score」(假想的值錢演算法)。只有在**授權有效**且**執行環境未被篡改/調試**時才跑完整精度;否則**靜默**走「看似合理但錯誤」的降級路徑——不報錯、不給 AI 語意線索。
+`sentinel` 計算一個「signal score」(假想的值錢演算法)。**真正的演算法只在後端**(`cmd/sentinel-server`),用戶端 exe 裡根本沒有。只有在**線上授權有效**且**執行環境未被篡改/調試**時,用戶端才會向後端要完整精度的結果;否則**靜默**回傳本地的粗略預覽值——不報錯、不給 AI 語意線索。
+
+以 `--series 0.9,1.3,0.7,1.1,0.6,1.4,0.8,1.2`(`verify.ps1` 用的測試輸入)為例:
 
 ```
-unlicensed:  signal=0.2500000000   # 降級(假邏輯)
-licensed:    signal=0.2790152624   # full precision
-tampered:    signal=0.2500000000   # 完整性失敗 → 靜默降級
+unlicensed:        signal=0.5000000000   # 本地預覽(不含真正演算法)
+offline token:     signal=0.5000000000   # 離線拿不到完整精度
+online licensed:   signal=0.2790152624   # 後端計算
+tampered + online: signal=0.5000000000   # 完整性失敗 → 不呼叫後端,靜默降級
 ```
 
 ## 快速開始
@@ -29,10 +32,13 @@ powershell -File scripts\build.ps1
 # 層 4:加殼後回填完整性基準(無 VMProtect 時直接對 garble 版回填亦可)
 powershell -File scripts\backfill-integrity.ps1 -Path bin\sentinel_garbled.exe
 
-# 跑跑看
+# 跑跑看(層 5:完整精度由後端計算)
+Start-Process go -ArgumentList "run","./cmd/sentinel-server","-addr","127.0.0.1:8099"
+$env:SENTINEL_API_BASE = "http://127.0.0.1:8099"
 $tok = go run .\tools\mocklicense mint
-.\bin\sentinel_garbled.exe --token $tok     # 授權 → full precision
-.\bin\sentinel_garbled.exe                   # 無授權 → 靜默降級
+.\bin\sentinel_garbled.exe --online --token $tok   # 線上授權 → 後端 full precision
+.\bin\sentinel_garbled.exe --token $tok            # 離線 → 本地預覽
+.\bin\sentinel_garbled.exe                         # 無授權 → 本地預覽
 ```
 
 ## 層對應表
@@ -43,8 +49,9 @@ $tok = go run .\tools\mocklicense mint
 | 2 | garble `-literals -tiny` | `scripts/build.ps1` |
 | 3 | 自訂 AES-GCM 字串加密 + code-gen | `internal/secure/`、`internal/appsecrets/`、`tools/securegen/`、`build/secrets.src.json` |
 | 4 | 反調試 / 完整性 / 擴散延遲靜默 | `internal/guard/`、`internal/license/`、`scripts/backfill-integrity.ps1` |
-| 5 | 後端化(協定 + 薄殼 + 離線容忍) | `internal/license/online.go`、`internal/device/`、`tools/mocklicense/`、`docs/backend-architecture.md` |
+| 5 | 後端化:演算法只在伺服器,用戶端是薄殼 | `internal/backend/`、`cmd/sentinel-server/`、`internal/core/`(薄殼)、`internal/license/online.go`、`internal/license/compute.go`、`docs/backend-architecture.md` |
 | 6 | VMProtect 虛擬化(前置) | `internal/vmp/`、`docs/vmprotect-manual.md` |
+| 0 | (實驗,無效)exe 內誘餌文字干擾 AI | `internal/bait/`、`docs/layer0-experiment.md` |
 | §9 | 簽章 + 防毒誤報掃描 | `scripts/scan-virustotal.ps1` |
 
 逐層完成狀態與驗收清單:**`docs/hardening-report.md`**。
@@ -52,16 +59,19 @@ $tok = go run .\tools\mocklicense mint
 ## 檔案地圖
 
 ```
-cmd/sentinel/            demo 應用進入點
+cmd/sentinel/            demo 應用進入點(用戶端)
+cmd/sentinel-server/     層5 後端:授權 + 真正的演算法(唯一連結 internal/backend 的程式)
 internal/secure/         層3 執行期 AES-GCM 解密 + 金鑰混合(keymix)
 internal/appsecrets/     層3 產生的密文(secrets_gen.go,由 securegen 重生)
 internal/license/        授權:擴散三片段、延遲靜默反應、線上/離線驗證
 internal/guard/          層4 cgo 反調試 + .text 完整性自檢(+ 非 Windows stub)
-internal/core/           ★值錢的核心演算法(層6 虛擬化 / 層5 後端化 首選)
+internal/backend/        ★層5 伺服器端:值錢的演算法、係數、token 驗證、防重放
+internal/core/           層5 用戶端薄殼:呼叫後端,失敗時回傳不含機密的預覽值
 internal/vmp/            層6 VMProtect 標記的原生函式(stub + SDK 兩版)
 internal/device/         層5 裝置指紋(HMAC)
 tools/securegen/         層3 build 前字串加密 code-gen
-tools/mocklicense/       層5 本機測試用 license server + token minter
+tools/mocklicense/       層5 token minter(serve 子命令 = 跑 backend)
+internal/bait/           層0 實驗:誘餌文字(預設不啟用)
 scripts/                 build / 完整性回填 / VirusTotal 掃描
 docs/                    hardening-report、vmprotect-manual、backend-architecture
 sensitive-strings.txt    §1 敏感字串盤點

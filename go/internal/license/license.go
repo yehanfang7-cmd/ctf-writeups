@@ -41,6 +41,11 @@ type State struct {
 	// health drives the delayed reaction. A compromised state counts down on
 	// each core operation and ends the process silently when it hits zero.
 	health int32
+
+	// token is set only by VerifyOnline after the server accepted it. The
+	// backend re-verifies it on every compute call; locally it just marks that
+	// this run may use the remote full-precision path.
+	token string
 }
 
 // Verify performs the full local decision. It never returns an error describing

@@ -1,74 +1,111 @@
-# backend-architecture.md — 第 5 層核心邏輯後端化設計
+# backend-architecture.md — 第 5 層核心邏輯後端化
 
 > 規格書 §6、§11:**最強的一層其實是後端化。** AI 再強也只能分析它拿得到的東西;本地沒有的程式碼,逆向本地檔案永遠拿不到。能聯網就把核心搬後端,CP 值遠高於拚命加殼。
+>
+> 實測依據:`docs/layer0-experiment.md` 的盲測中,四個 AI 分析員都在約 40 次工具呼叫內,從 garble 版 exe 完整還原了當時還在本地的演算法和係數。所以第 5 層已經從「骨架」改成**實際把演算法搬到伺服器**。
 
-## 1. 先問自己:哪段邏輯最值錢?能不能不放本地?
+## 1. 哪段邏輯最值錢?放在哪裡?
 
-本專案的答案:
-
-| 邏輯 | 現況 | 建議 |
-|------|------|------|
-| `core.ComputeSignal`(核心演算法) | 離線 demo 暫留本地 | **搬後端**:本地送輸入、後端回結果 |
-| 授權核發 / 特徵解鎖 | 本地 token 驗證(demo) | **後端核發**,本地只驗簽章 |
-| 定價 / 計費 | 無 | 若有,一律後端 |
-| 長期金鑰 | `LICENSE_SALT` 等(demo) | **後端下發**,本地不內嵌 |
+| 邏輯 | 現在的位置 | 說明 |
+|------|-----------|------|
+| 核心演算法 + 係數 | **伺服器** `internal/backend/signal.go` | 只連結進 `cmd/sentinel-server`;`verify.ps1` 會確認用戶端 exe 裡找不到係數的位元組 |
+| token 驗證(授權核發的權威) | **伺服器** `internal/backend/server.go` | 每次運算請求都重新驗證 token、feature、到期時間 |
+| 用戶端本地 token 驗證 | 用戶端 `internal/license` | 只用來決定「要不要向後端要結果」,不是權威 |
+| 本地預覽值 | 用戶端 `internal/core.Preview` | 刻意用**不同的**公式,跟真正的演算法沒有共用任何常數或結構 |
+| 長期金鑰 | demo:`LICENSE_SALT` 兩邊共用 | 正式版:**伺服器私鑰**,用戶端只放公鑰 |
 
 ## 2. 薄殼 / 後端分界
 
 ```
-┌────────────── 本地 sentinel.exe(薄殼)──────────────┐
-│  輸入蒐集、UI、快取、裝置指紋                           │
-│  授權:驗伺服器簽章回應(不含核發邏輯)                 │
-│  核心:呼叫 server /compute,只拿結果                   │
-└───────────────┬────────────────────────────────────┘
-                │ HTTPS + 憑證綁定 + nonce + 指紋
-┌───────────────▼────────────── 伺服器(值錢的東西都在這)┐
-│  授權核發、ComputeSignal 真正實作、定價、金鑰保管        │
-└─────────────────────────────────────────────────────┘
+┌──────────── 本地 sentinel.exe(薄殼)──────────────────┐
+│  輸入解析、裝置指紋、授權狀態(擴散三片段)、反調試/完整性 │
+│  core.Signal:                                           │
+│    線上授權 + 環境乾淨 → POST /signal/compute,只拿結果   │
+│    其他情況            → Preview(粗略、不含機密)       │
+└───────────────┬────────────────────────────────────────┘
+                │ HTTPS + 憑證綁定 + nonce + ts + 指紋
+┌───────────────▼──── cmd/sentinel-server(值錢的東西都在這)┐
+│  /license/verify   token 驗證、回傳簽章過的 features       │
+│  /signal/compute   token 再驗證 → backend.Signal → 簽章回傳 │
+└──────────────────────────────────────────────────────────┘
 ```
 
-本地即使被完全還原,拿不到 server 上的演算法與金鑰 → 破了也沒用。
+用戶端就算被完整還原,也只會拿到「送出輸入、接收數字」的呼叫殼,以及一個沒有價值的預覽公式。
 
-## 3. 線上授權協定(已於 `internal/license/online.go` 實作骨架)
+## 3. 協定
 
-### 請求
+### 3.1 授權:`POST {base}/license/verify`
+
 ```json
-POST {API_ENDPOINT}{LICENSE_VERIFY_PATH}
-{ "token": "...", "nonce": "<16B 隨機>", "fingerprint": "<HMAC>", "ts": 1700000000 }
+{ "token": "...", "nonce": "<16B 隨機 hex>", "fingerprint": "<HMAC>", "ts": 1700000000 }
+→ { "ok": true, "nonce": "<原樣回傳>", "features": [...], "exp": 1790000000, "sig": "<HMAC(nonce|features|exp)>" }
 ```
 
-### 回應(伺服器簽章)
+`features` 和 `exp` 取自 token 本身,伺服器會先驗證 token 簽章和到期時間。
+
+### 3.2 運算:`POST {base}/signal/compute`
+
 ```json
-{ "ok": true, "nonce": "<原樣回傳>", "features": ["feature.algo.full_precision"],
-  "exp": 1790000000, "sig": "<簽章>" }
+{ "token": "...", "nonce": "...", "fingerprint": "...", "ts": 1700000000, "series": [0.9, 1.3, ...] }
+→ { "ok": true, "nonce": "<原樣回傳>", "value": "0.27901526238...", "sig": "<HMAC(\"compute|\"+nonce+\"|\"+value)>" }
 ```
 
-### 防護要素(皆已在骨架落實)
-- **防重放**:client 產 `nonce`,伺服器必須**原樣回傳**;不符即拒。正式版再加 `ts` 時窗 + 伺服器端 nonce 去重。
-- **憑證綁定(pinning)**:`VerifyPeerCertificate` 比對 `LICENSE_PUBKEY_PIN`(SPKI SHA-256),擋中間人/自簽代理。
-- **裝置指紋**:`device.Fingerprint()` 對機器屬性做 HMAC,伺服器只看到不可逆 tag,可綁授權到裝置。
-- **離線容忍**:成功後寫 grant 快取(綁指紋、帶 `exp` 與寬限 `until`、HMAC 防手改),預設 72h 寬限;斷網時於寬限內仍可用,兼顧體驗與安全。
+- `value` 用 `strconv.FormatFloat(v, 'g', -1, 64)` 編碼。簽章涵蓋的就是這個字串,解析回 float64 不會有誤差。
+- 拒絕時一律回 `403 {"ok":false}`,不說明原因。
 
-## 4. demo → 正式版 的差異(務必替換)
+### 3.3 伺服器端檢查(`internal/backend/server.go`,都有單元測試)
+
+| 檢查 | 做法 |
+|------|------|
+| token 真偽 | HMAC 簽章(demo),正式版改成驗證伺服器自己核發的非對稱簽章 |
+| feature | 必須含 `feature.algo.full_precision` |
+| 到期 | `exp` 過期就拒絕 |
+| 防重放 | `ts` 必須在 ±5 分鐘內;nonce 長度 16～128,10 分鐘內重複使用就拒絕 |
+| 輸入限制 | series 長度 1～4096,不能有 NaN/Inf;請求本體最多 1 MB |
+| 逾時 | `ReadHeaderTimeout` 5s、讀寫 10s |
+
+### 3.4 用戶端的閘門(`internal/license/compute.go`)
+
+只有同時符合以下條件,才會呼叫 `/signal/compute`:
+
+1. 這次執行是 `--online`,而且 `/license/verify` 成功(離線寬限快取**不算**,因為離線本來就連不到後端);
+2. `State.allowed()` 為真:三片段都正確,也就是 token 有效、有 feature、`guard` 判定環境乾淨(沒被調試、`.text` 沒被改)。
+
+以下任何一種失敗都會**靜默**回到 `Preview`,輸出格式完全一樣:網路錯誤、非 200、nonce 不符、簽章不符、解析失敗。
+
+## 4. 取捨
+
+- **離線就拿不到完整精度。** 演算法不在本地,這是後端化必然的代價。授權的離線寬限(72h grant 快取)還在,但只能讓授權狀態成立,算不出完整精度的結果。
+- **後端變成 oracle。** 有合法授權的人可以送任意輸入給伺服器,再從輸入和輸出去擬合演算法。對策:限制輸入大小(已做);正式版再加上**每個 token 的頻率限制和用量稽核**。
+- **延遲。** 每次執行多一次 HTTPS 來回。
+
+## 5. demo → 正式版的差異(務必替換)
 
 | 項目 | demo 現況 | 正式版 |
 |------|-----------|--------|
-| 回應簽章 | HMAC + 共用 `LICENSE_SALT` | 伺服器**非對稱**私鑰簽章;本地只存公鑰 |
-| token | 本地 HMAC 驗證 | 伺服器核發的簽章授權;本地驗公鑰 |
-| 核心演算法 | 本地 `ComputeSignal` | 真正值錢部分只在 server |
-| TLS pinning | mock 為 HTTP 跳過 | 真 HTTPS,pin SPKI(建議 pin 中繼 CA 以利輪替) |
-| nonce 去重 | 僅 echo 比對 | 伺服器端儲存已用 nonce + 時窗 |
+| 回應簽章 | HMAC + 共用 `LICENSE_SALT` | 伺服器**非對稱**私鑰簽章(如 Ed25519);本地只存公鑰 |
+| token | HMAC(用戶端也能驗) | 伺服器核發的簽章授權;本地只驗公鑰 |
+| 核心演算法 | ✅ 已只在 server | — |
+| TLS pinning | 本機測試走 HTTP 所以跳過 | 真 HTTPS,pin SPKI(建議 pin 中繼 CA 以利輪替) |
+| nonce 去重 | ✅ 記憶體內 10 分鐘 | 多台伺服器時改用共用儲存(如 Redis) |
+| 頻率限制 | 無 | 每個 token / 指紋限制每分鐘請求數 |
 
-## 5. 本機測試
+## 6. 本機測試
 
 ```powershell
-# 1) 啟動 mock server(與 client 共用 LICENSE_SALT 以便 demo)
-go run .\tools\mocklicense serve :8099
-# 2) 讓 client 指向它並走線上路徑
-$env:SENTINEL_LICENSE_URL = "http://127.0.0.1:8099/license/verify"
-.\bin\sentinel_plain.exe --online --token (go run .\tools\mocklicense mint)
+# 1) 啟動後端(demo 金鑰,只聽 127.0.0.1)
+go run .\cmd\sentinel-server -addr 127.0.0.1:8099      # 或:go run .\tools\mocklicense serve 127.0.0.1:8099
+# 2) 讓用戶端指向它並走線上路徑
+$env:SENTINEL_API_BASE = "http://127.0.0.1:8099"
+.\bin\sentinel_garbled.exe --online --token (go run .\tools\mocklicense mint)
 ```
 
-## 6. 結論(規格書 §11)
+自動化:`scripts\verify.ps1` 會 build 伺服器、在隨機的本機埠啟動它,然後檢查:
+
+- 用戶端 exe 裡**沒有**係數的位元組,伺服器 exe 裡**有**(證明掃描方法有效)
+- 線上授權得到後端計算的完整精度值
+- 離線 token、偽造 token、被改過的 exe 都只拿到預覽值
+
+## 7. 結論(規格書 §11)
 
 後端化買的是**根本性**的保護:本地沒有的東西無法被逆向。加殼只是買時間;後端化是把值錢的東西從戰場上撤走。**先後端化,再對剩下的薄殼加殼。**

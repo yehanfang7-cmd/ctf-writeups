@@ -35,12 +35,13 @@ func main() {
 		return
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
 	// Verify the license. The verdict is diffused inside the State; we never see
 	// a bare "licensed" boolean here.
 	var st *license.State
 	if *online {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
 		s, err := license.VerifyOnline(ctx, *token)
 		if err != nil {
 			// Silent: no reason given. Fall back to a locked state.
@@ -54,12 +55,16 @@ func main() {
 
 	data := parseSeries(*series)
 
-	// Run the core algorithm several times, letting the diffused/delayed license
-	// reaction fire from inside the loop rather than at a single gate.
+	// Layer 5: the full-precision algorithm runs on the backend. Only an
+	// online-licensed, clean run gets it; everything else silently gets the
+	// local preview. The diffused/delayed license reaction still fires from
+	// several points around the call.
 	var last float64
 	for i := 0; i < 5; i++ {
 		st.Observe()
-		last = core.ComputeSignal(data, st.FullPrecision())
+		if i == 2 {
+			last = core.Signal(ctx, st, data)
+		}
 	}
 
 	fmt.Printf("signal=%.10f\n", last)

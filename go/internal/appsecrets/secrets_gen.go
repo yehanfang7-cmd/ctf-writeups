@@ -5,7 +5,7 @@ package appsecrets
 import "sentinel/internal/secure"
 
 // fragB is the per-build key fragment. Regenerated on every run of securegen.
-var fragB = []byte{0x9f, 0xdb, 0x5f, 0x41, 0xfb, 0xb8, 0x25, 0x42, 0xa8, 0x11, 0x12, 0xa5, 0x9e, 0x86, 0x0a, 0x56}
+var fragB = []byte{0xae, 0xa9, 0xa7, 0xf4, 0x85, 0x86, 0xdf, 0x0d, 0x38, 0x79, 0xf4, 0x84, 0x0d, 0x79, 0xc8, 0x6a}
 
 // Secret is an opaque handle to one AES-GCM encrypted string.
 type Secret struct{ blob string }
@@ -36,12 +36,13 @@ func (s Secret) Equal(want []byte) bool {
 }
 
 var (
-	ApiEndpoint       = Secret{"R+Ap4wsbzMA+ZTJEte1ReLiXkAxR6gyrYStzE9Al56XOpSxmNyYMN6zS5NyYT581CddbEdtbJMJYvZzMAXUE7rdBHmairzIXVQ=="}
-	DeviceHmacSecret  = Secret{"+KOxfJ/rjbNIN+AfId5n6lxl+ULywO0OMUz7xAgw068f43G1NyTwlP0mEuK+FdEbN4xzvR4KaJHr0A=="}
-	FeatureAlgoFull   = Secret{"NyQtcK/Tgwo6m8ULGOoQcjOXJHX/vYDOEtNRO3d1LHFVOPJMrF8GuQlXpOP192BcWX5kp1d9NA=="}
-	FeaturePro        = Secret{"LsW3oxowpqJ4SJPcypHZcFWk3Z6/17YDljv5nuMF7u4ULBgFXJMX2v//xlyWUC4="}
-	LicensePubkeyPin  = Secret{"6PF6qwuEuq9kE7t8bbMmvq30g6oQCPdGqsC2egy4iaj6vHCmyasi/xRzQEpoUmX1w+ffMGAq4Wny4ECs8qEmhjs01H4/p3F824k5sp8ZmQ=="}
-	LicenseSalt       = Secret{"4bGn942VA9vGYxTEgESxqqU2hNCrByjwHOvlG8CPsfFVodnmsfYw4mbURzCjtGrikmNtmuXL"}
-	LicenseVerifyPath = Secret{"qlVMKZYCd4C0kQBbDjH1MTC30Nrv++OJySf1ss5/EVp9554vrmojGDUWYQ=="}
-	TamperDecoyMsg    = Secret{"I1xkbPysJaceD+gkPhuPHMZaAs1aLbklWPfymV19OxNKSNAF3V83mSKn/fVzpS3fAZsryw=="}
+	ApiEndpoint       = Secret{"Bv8+BfUpSK3Tcawevg2WJP+Usv+Q/n5UrhO3+krrfkCEmAh2O5KySJ3pW0WLpNSE/IgyK+6GPGdh94S/XFH5lB4LpXYKMbJDFw=="}
+	DeviceHmacSecret  = Secret{"3Vj1zwIW/oCV9+jGgRgqZ1peLNqFRTvXPMNferZy0w3kCE8D6IXyaQyJMUyBepU1KkCSukls7JcLug=="}
+	FeatureAlgoFull   = Secret{"SkJRQ/cXF56uT9ti5NeJbtAJqC5dh8sznVMcZgEXU1gPxhBQrO4dDpM71twsNHTX5HApKbSz9Q=="}
+	FeaturePro        = Secret{"9vxCgExkh5rIre8+BzmTgGhihiIkmjwQj0WwsNm2acLxD4CqT/HCDapGleTlaDQ="}
+	LicensePubkeyPin  = Secret{"Gx7ABj7WD78F+WtcTVloaYgImsHCr+KrzFzWABK5+RLg6ZxhDJlFkMaF9q0uHHcV8tFTD1pUTQTHVnI4iL2z1HwlbovtWDiEudpoT6TMnA=="}
+	LicenseSalt       = Secret{"jAt52NXlli+bGf1U4nX9FikQvwC1jp4NUeuTYcIB/zJ1z1/TWvKNYcnHPbdKnZ/TNMsIUHW4"}
+	LicenseVerifyPath = Secret{"iC3EZTWEhsQXn/E/xryQs9fSDrFAm0ccLxu8u1dVQfVRyGLpz7S95Mp9HQ=="}
+	SignalComputePath = Secret{"1YYdKmqtT8lrr6zKfDhMnEUY4xP14PePA6P0LQUKx97fNQiujpYNjv3xqA=="}
+	TamperDecoyMsg    = Secret{"wUXi4SM2OpxkDc1M37/PvitsjYVdNZwxWS042kTCKImpZPB2yJGKlK7t3KbikKgZEHB9zA=="}
 )

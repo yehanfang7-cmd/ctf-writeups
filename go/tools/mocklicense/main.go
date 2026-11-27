@@ -6,7 +6,7 @@
 // Usage:
 //
 //	go run ./tools/mocklicense mint   > token.txt          # offline token
-//	go run ./tools/mocklicense serve  :8099                # online endpoint
+//	go run ./tools/mocklicense serve  :8099                # backend (license + compute)
 package main
 
 import (
@@ -16,13 +16,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
 	"time"
 
 	"sentinel/internal/appsecrets"
+	"sentinel/internal/backend"
 )
 
 func main() {
@@ -65,44 +65,9 @@ func mintToken() string {
 	return base64.RawURLEncoding.EncodeToString(payload) + "." + hex.EncodeToString(m.Sum(nil))
 }
 
+// serve runs the real backend (license + compute) for local testing.
+// Equivalent to `go run ./cmd/sentinel-server -addr <addr>`.
 func serve(addr string) {
-	http.HandleFunc("/license/verify", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var req struct {
-			Token, Nonce, Fingerprint string
-			TS                        int64
-		}
-		_ = json.Unmarshal(body, &req)
-
-		features := []string{feature()}
-		exp := time.Now().Add(30 * 24 * time.Hour).Unix()
-
-		// Sign exactly as the client verifies: nonce|features|exp.
-		canonical := req.Nonce + "|" + join(features) + "|" + fmt.Sprintf("%d", exp)
-		m := hmac.New(sha256.New, salt())
-		m.Write([]byte(canonical))
-
-		resp := map[string]any{
-			"ok":       req.Token != "",
-			"nonce":    req.Nonce, // echo for anti-replay
-			"features": features,
-			"exp":      exp,
-			"sig":      hex.EncodeToString(m.Sum(nil)),
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
-	})
-	log.Printf("mock license server on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, nil))
-}
-
-func join(fs []string) string {
-	out := ""
-	for i, f := range fs {
-		if i > 0 {
-			out += ","
-		}
-		out += f
-	}
-	return out
+	log.Printf("mock backend on %s", addr)
+	log.Fatal(http.ListenAndServe(addr, backend.NewDemo().Handler()))
 }

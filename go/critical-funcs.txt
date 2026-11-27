@@ -13,12 +13,12 @@ license.parseToken                internal/license/license.go        token 簽�
 license.VerifyOnline              internal/license/online.go         線上授權(nonce/pinning/離線容忍)  第5層後端化入口
 license.verifyServerSig           internal/license/online.go         伺服器回應簽章驗證                 第5層
 vmp.CriticalCombine               internal/vmp/vmp_sdk.go            最敏感單一決策(折算三片段)       ★第6層 VMProtect 虛擬化目標
-core.ComputeSignal                internal/core/core.go              ★值錢的核心演算法                  ★第6層虛擬化 + 第5層後端化(首選)
+backend.Signal                    internal/backend/signal.go         ★值錢的核心演算法(已搬到伺服器)    ★第5層已完成:用戶端 exe 不含此函式
 guard.Check / antiDebug           internal/guard/*.go                反調試 + 完整性自檢                第4層(cgo 原生,garble 不動 C)
 guard.integrity / hashTextSection internal/guard/integrity.go        .text 完整性比對                   基準 hash 加殼後回填(第4層)
 device.Fingerprint                internal/device/fingerprint.go     裝置指紋(HMAC,不外洩原始識別)   第5層綁定
 
 # 保護優先序(規格書 §11 務實結論):
-#   1) core.ComputeSignal —— 最值錢。能聯網就「搬後端」(第5層),CP 值最高。
+#   1) 核心演算法 —— 最值錢。已「搬後端」(第5層,internal/backend),用戶端只剩薄殼 core.Signal。
 #   2) vmp.CriticalCombine —— 單點最敏感決策,已隔離成原生函式供 VMProtect 虛擬化。
 #   3) license.* —— 已做「擴散 + 延遲 + 靜默」,避免單點被 patch 成永遠 true。

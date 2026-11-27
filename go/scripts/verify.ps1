@@ -8,7 +8,10 @@
   Covers the items that do NOT need a real debugger / VMProtect / signing:
     - strings scrub (symbols, paths, username)
     - sensitive plaintext absent (layer 3)
-    - licensed vs unlicensed output diverges
+    - layer 5: the algorithm's coefficients are absent from the client exe
+      (and present in the server exe, proving the byte scan works)
+    - online-licensed output (computed by the backend) diverges from the
+      local preview; offline token / tampered exe get only the preview
     - tampering .text triggers silent degrade (layer 4)
     - go test ./... green
 
@@ -58,6 +61,7 @@ Write-Host "==> building" -ForegroundColor Cyan
 $exe = "bin\sentinel_verify.exe"
 New-Item -ItemType Directory -Force -Path bin | Out-Null
 & $go run ./tools/securegen | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "securegen failed (is build/secrets.src.json present?)" }
 if ($Dev) {
   & $go build -o $exe ./cmd/sentinel
 } else {
@@ -70,7 +74,9 @@ if ($LASTEXITCODE -ne 0) { throw "build failed" }
 Write-Host "==> §10 strings scrub" -ForegroundColor Cyan
 $txt = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
 $symbols = @("ComputeSignal","CriticalCombine","parseToken","sentinel/internal/license")
-$paths   = @("twkk5","OneDrive\Desktop\code")
+# Source-path leak: derive from where the repo actually lives (not a hard-coded
+# folder), in both slash styles since Go records paths with forward slashes.
+$paths   = @($env:USERNAME, $root, ($root -replace '\\','/')) | Where-Object { $_ }
 $secrets = @("feature.algo.full_precision","api.sentinel-licensing","s3nt1nel::grant","d3v1ce-fp")
 
 $symLeak  = @($symbols | Where-Object { $txt.Contains($_) })
@@ -87,6 +93,22 @@ if ($Dev) {
 # Layer-3 secrets must be absent in BOTH build modes (plaintext never compiled).
 Check "sensitive plaintext absent (layer 3)" ($secLeak.Count -eq 0) ("leaked: " + ($secLeak -join ", "))
 
+# ---- layer 5: the algorithm must not be in the client ----
+Write-Host "==> layer 5 algorithm absent from client" -ForegroundColor Cyan
+$latin1 = [Text.Encoding]::GetEncoding(28591)
+$coeffs = @(0.6180339887, 1.2720196495, 0.3819660113, 2.0581710272)
+function CoeffHits([string]$file) {
+  $hay = $latin1.GetString([IO.File]::ReadAllBytes($file))
+  @($coeffs | Where-Object { $hay.Contains($latin1.GetString([BitConverter]::GetBytes([double]$_))) }).Count
+}
+$serverExe = "bin\sentinel_verify_server.exe"
+& $go build -o $serverExe ./cmd/sentinel-server
+if ($LASTEXITCODE -ne 0) { throw "server build failed" }
+$cHits = CoeffHits $exe
+$sHits = CoeffHits $serverExe
+Check "coefficients absent from client exe" ($cHits -eq 0) ("client hits=$cHits/4")
+Check "coefficients present in server exe (scan sanity)" ($sHits -eq 4) ("server hits=$sHits/4")
+
 # ---- integrity backfill ----
 Write-Host "==> layer 4 integrity backfill" -ForegroundColor Cyan
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\backfill-integrity.ps1 -Path $exe | Out-Null
@@ -100,23 +122,44 @@ function Signal($file, $argv) {
   if ($out -match 'signal=([\-0-9.]+)') { return [double]$Matches[1] }
   return $null
 }
-$unl = Signal $exe @("--series",$script:series)
-$lic = Signal $exe @("--token",$tok,"--series",$script:series)
-Check "licensed output differs from unlicensed" ($null -ne $lic -and $null -ne $unl -and $lic -ne $unl) ("licensed=$lic unlicensed=$unl")
+# Start the backend on a free loopback port.
+$port = Get-Random -Minimum 20000 -Maximum 60000
+$server = Start-Process -FilePath $serverExe -ArgumentList "-addr","127.0.0.1:$port" -PassThru -WindowStyle Hidden
+$env:SENTINEL_API_BASE = "http://127.0.0.1:$port"
+try {
+  $up = $false
+  for ($i = 0; $i -lt 50 -and -not $up; $i++) {
+    try { $c = New-Object Net.Sockets.TcpClient; $c.Connect("127.0.0.1", $port); $c.Close(); $up = $true } catch { Start-Sleep -Milliseconds 100 }
+  }
+  Check "backend started" $up ("port=$port")
 
-# tamper a .text padding byte -> expect degrade to the unlicensed value
-$b = [IO.File]::ReadAllBytes($exe)
-$peOff=[BitConverter]::ToInt32($b,0x3C); $optSize=[BitConverter]::ToUInt16($b,$peOff+20); $num=[BitConverter]::ToUInt16($b,$peOff+6); $st=$peOff+24+$optSize
-$ptr=0;$sz=0
-for($i=0;$i -lt $num;$i++){$o=$st+$i*40;$n=[Text.Encoding]::ASCII.GetString($b,$o,8).TrimEnd([char]0);if($n -eq '.text'){$ptr=[BitConverter]::ToUInt32($b,$o+20);$sz=[BitConverter]::ToUInt32($b,$o+16)}}
-$b[[int]$ptr+[int]$sz-6] = $b[[int]$ptr+[int]$sz-6] -bxor 0xFF
-$tamExe = "bin\sentinel_verify_tampered.exe"
-[IO.File]::WriteAllBytes($tamExe,$b)
-$tam = Signal $tamExe @("--token",$tok,"--series",$script:series)
-Check "tampered .text triggers silent degrade" ($null -ne $tam -and $tam -eq $unl) ("tampered=$tam (expected unlicensed=$unl)")
+  $unl = Signal $exe @("--series",$script:series)
+  $off = Signal $exe @("--token",$tok,"--series",$script:series)
+  $lic = Signal $exe @("--online","--token",$tok,"--series",$script:series)
+  $bad = Signal $exe @("--online","--token","garbage.deadbeef","--series",$script:series)
+  Check "online-licensed (backend) output differs from preview" ($null -ne $lic -and $null -ne $unl -and $lic -ne $unl) ("online=$lic preview=$unl")
+  Check "online-licensed output is full precision (not 1/8-quantised)" ($null -ne $lic -and ($lic * 8) -ne [math]::Round($lic * 8)) ("online=$lic")
+  Check "offline token gets only the preview (no local algorithm)" ($off -eq $unl) ("offline-token=$off preview=$unl")
+  Check "forged token online gets only the preview" ($bad -eq $unl) ("forged=$bad preview=$unl")
+
+  # tamper a .text padding byte -> expect degrade to the preview even online
+  $b = [IO.File]::ReadAllBytes($exe)
+  $peOff=[BitConverter]::ToInt32($b,0x3C); $optSize=[BitConverter]::ToUInt16($b,$peOff+20); $num=[BitConverter]::ToUInt16($b,$peOff+6); $st=$peOff+24+$optSize
+  $ptr=0;$sz=0
+  for($i=0;$i -lt $num;$i++){$o=$st+$i*40;$n=[Text.Encoding]::ASCII.GetString($b,$o,8).TrimEnd([char]0);if($n -eq '.text'){$ptr=[BitConverter]::ToUInt32($b,$o+20);$sz=[BitConverter]::ToUInt32($b,$o+16)}}
+  $b[[int]$ptr+[int]$sz-6] = $b[[int]$ptr+[int]$sz-6] -bxor 0xFF
+  $tamExe = "bin\sentinel_verify_tampered.exe"
+  [IO.File]::WriteAllBytes($tamExe,$b)
+  $tam = Signal $tamExe @("--online","--token",$tok,"--series",$script:series)
+  Check "tampered .text triggers silent degrade (even online)" ($null -ne $tam -and $tam -eq $unl) ("tampered=$tam (expected preview=$unl)")
+} finally {
+  if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
+  Remove-Item Env:SENTINEL_API_BASE -ErrorAction SilentlyContinue
+}
 
 # ---- cleanup ----
-Remove-Item $exe,$tamExe -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 300
+Remove-Item $exe,$tamExe,$serverExe -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($script:fails -eq 0) {

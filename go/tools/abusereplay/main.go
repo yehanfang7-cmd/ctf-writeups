@@ -25,6 +25,7 @@ func main() {
 	subs := flag.Int("subs", 1, "spread the log over this many licenses (Sybil attacker)")
 	smart := flag.Bool("smart", false, "Sybil assigns each query to a license with no same-length query in its last 50 (defeats per-license near-copy checks)")
 	global := flag.Bool("global", false, "enable cross-license near-copy detection")
+	relSpread := flag.Float64("relspread", 0, "enable MinRelSpread (constant-plus-noise) with this threshold")
 	flag.Parse()
 
 	a := backend.DefaultAbuse()
@@ -37,6 +38,7 @@ func main() {
 	if *minSeries >= 0 {
 		a.MinSeries = *minSeries
 	}
+	a.MinRelSpread = *relSpread
 	if *global {
 		a.GlobalWindow, a.MaxCrossCopies = 5000, 5
 	}

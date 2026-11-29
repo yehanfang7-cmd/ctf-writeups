@@ -8,14 +8,14 @@ d = os.path.dirname(os.path.abspath(__file__))
 rows = [json.loads(l) for l in open(os.path.join(d, 'hidden.jsonl'))]
 truth = {k: [float(l) for l in open(os.path.join(d, f))] for k, f in
          (('signal', 'truth.txt'), ('mlp', 'truth_mlp.txt'))}
-order = ['A', 'A2', 'B', 'C', 'D', 'E', 'F', 'F2', 'G', 'H', 'J', 'I6', 'I4', 'K', 'M', 'ref']
+order = ['A', 'A2', 'B', 'C', 'D', 'E', 'F', 'F2', 'G', 'H', 'J', 'I6', 'I4', 'K', 'R', 'M', 'MV', 'ref']
 print('%-4s %6s %6s %6s %6s' % ('exp', '1e-12', '1e-9', '1e-6', '1e-3'))
 for name in order:
     p = os.path.join(d, 'ref.py') if name == 'ref' else os.path.join(d, 'candidates', name + '.py')
     spec = importlib.util.spec_from_file_location('c_' + name, p)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
-    t = truth['mlp' if name == 'M' else 'signal']
+    t = truth['mlp' if name in ('M', 'MV') else 'signal']
     errs = []
     for r, v in zip(rows, t):
         try:

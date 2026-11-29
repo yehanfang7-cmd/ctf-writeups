@@ -48,6 +48,10 @@ type Abuse struct {
 	// max(3, n/LowDiversityDiv) is a designed input (impulses, constants,
 	// ±a Rademacher / binary designs), whatever its length. 0 = off.
 	LowDiversityDiv int
+	// MinRelSpread: a series whose std is below this fraction of its RMS is
+	// "a constant plus noise" — the designed input experiment R used to dodge
+	// LowDiversity (prefix-difference probing). 0 = off.
+	MinRelSpread float64
 	// MaxProbes flags a license once its lifetime count of DESIGNED inputs
 	// (tiny-scale or low-diversity, which real data does not produce) reaches
 	// this, so a slow attacker cannot stay under ProbeRatio forever. Affine
@@ -113,7 +117,12 @@ func DefaultAbuse() *Abuse {
 		MinSeries:    8,
 		ProbeMaxDiff: 2, ProbeRelTol: 0.05, TinyScale: 1e-3,
 		LowDiversityDiv: 4, MaxProbes: 60,
-		ProbeWindow: 50, ProbeRatio: 0.3,
+		// 0.001 caught 97% of "constant + 1e-4 noise" designs with no hits
+		// on price-like data (100 ± 1% walk). Products whose real data sits
+		// on a large level with tiny variation (e.g. Kelvin temperatures)
+		// must lower or disable it.
+		MinRelSpread: 0.001,
+		ProbeWindow:  50, ProbeRatio: 0.3,
 	}
 }
 
@@ -274,6 +283,9 @@ func (a *Abuse) isProbe(st *subState, series []float64) (probe, designed, cross 
 	if a.LowDiversityDiv > 0 && lowDiversity(series, a.LowDiversityDiv) {
 		return true, true, false
 	}
+	if a.MinRelSpread > 0 && relSpread(series) < a.MinRelSpread {
+		return true, true, false
+	}
 	for _, r := range st.recent {
 		if len(r) == len(series) && affineNearCopy(r, series, a.ProbeMaxDiff, a.ProbeRelTol) {
 			return true, false, false
@@ -300,6 +312,26 @@ func (a *Abuse) remember(sub string, series []float64) {
 	}
 	a.global[a.gnext] = e
 	a.gnext = (a.gnext + 1) % a.GlobalWindow
+}
+
+// relSpread is std(s)/rms(s) (0 for an all-zero series).
+func relSpread(s []float64) float64 {
+	n := float64(len(s))
+	var m, ss float64
+	for _, x := range s {
+		m += x
+		ss += x * x
+	}
+	m /= n
+	rms := math.Sqrt(ss / n)
+	if rms == 0 {
+		return 0
+	}
+	v := ss/n - m*m
+	if v < 0 {
+		v = 0
+	}
+	return math.Sqrt(v) / rms
 }
 
 // lowDiversity reports whether s uses very few distinct magnitudes.

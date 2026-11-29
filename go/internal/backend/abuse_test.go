@@ -257,3 +257,39 @@ func TestAbuseCrossLicenseSharedDataFalsePositives(t *testing.T) {
 		}
 	}
 }
+
+// MinRelSpread catches "constant + tiny noise" designs (experiment R), but
+// level-heavy real data (prices around 100 moving ~1%) also has a small
+// std/rms. Measure both so the default can be chosen per product.
+func TestAbuseRelSpreadTradeoff(t *testing.T) {
+	gens := map[string]func(r *rand.Rand) []float64{
+		"constant+1e-4 noise (attack R)": func(r *rand.Rand) []float64 {
+			c, s := r.NormFloat64()*3, make([]float64, 8+r.Intn(250))
+			for i := range s {
+				s[i] = c + 1e-4*r.NormFloat64()
+			}
+			return s
+		},
+		"price-like: 100 + 1% random walk": func(r *rand.Rand) []float64 {
+			s, p := make([]float64, 8+r.Intn(56)), 100.0
+			for i := range s {
+				p *= 1 + 0.01*r.NormFloat64()
+				s[i] = p
+			}
+			return s
+		},
+		"zero-mean N(0,1)": func(r *rand.Rand) []float64 { return randSeries(r, 8+r.Intn(56)) },
+	}
+	for _, th := range []float64{0.001, 0.01, 0.05} {
+		for name, g := range gens {
+			r := rand.New(rand.NewSource(9))
+			hit := 0
+			for i := 0; i < 2000; i++ {
+				if relSpread(g(r)) < th {
+					hit++
+				}
+			}
+			t.Logf("MinRelSpread=%-5g %-34s flagged as designed: %4d/2000", th, name, hit)
+		}
+	}
+}

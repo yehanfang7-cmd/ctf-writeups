@@ -9,8 +9,10 @@ package main
 
 import (
 	"flag"
+	"io"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"sentinel/internal/backend"
@@ -18,11 +20,36 @@ import (
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8099", "listen address")
+	abuse := flag.String("abuse", "default", "oracle defences: default | off | quota-only")
+	quota := flag.Int("quota", 0, "override daily per-license quota (0 = policy default)")
+	auditPath := flag.String("audit", "", "append one JSON line per compute decision to this file")
 	flag.Parse()
+
+	b := backend.NewDemo()
+	switch *abuse {
+	case "off":
+		b.Abuse = nil
+	case "quota-only":
+		b.Abuse = &backend.Abuse{DailyQuota: 1000}
+	default:
+		b.Abuse = backend.DefaultAbuse()
+	}
+	if b.Abuse != nil {
+		if *quota > 0 {
+			b.Abuse.DailyQuota = *quota
+		}
+		if *auditPath != "" {
+			f, err := os.OpenFile(*auditPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				log.Fatal(err)
+			}
+			b.Abuse.Audit = io.Writer(f)
+		}
+	}
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           backend.NewDemo().Handler(),
+		Handler:           b.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,

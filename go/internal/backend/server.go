@@ -49,6 +49,7 @@ const (
 type Server struct {
 	Priv        ed25519.PrivateKey
 	Grace       time.Duration // offline grace granted per /license/verify; 0 = DefaultGrace
+	Abuse       *Abuse        // per-license rate limit / quota / probe detection; nil = off
 	FeatureFull string        // feature name that unlocks full precision
 	LicensePath string        // e.g. /license/verify
 	ComputePath string        // e.g. /signal/compute
@@ -125,6 +126,17 @@ func (s *Server) handleCompute(w http.ResponseWriter, r *http.Request) {
 	}
 	c, ok := s.verifyToken(req.Token)
 	if !ok || !c.Has(s.FeatureFull) {
+		deny(w)
+		return
+	}
+	switch s.Abuse.Check(c.Sub, req.Fingerprint, req.Series) {
+	case RateLimited:
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "2")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"ok":false}`))
+		return
+	case Denied:
 		deny(w)
 		return
 	}

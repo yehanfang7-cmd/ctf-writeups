@@ -132,3 +132,16 @@ func TestLicenseResponseSignedAndBound(t *testing.T) {
 		t.Fatal("signature must bind the device fingerprint")
 	}
 }
+
+func TestComputeRateLimitedOverHTTP(t *testing.T) {
+	s := newTestServer()
+	s.Abuse = &Abuse{Burst: 1, RatePerSec: 0.001}
+	h := s.Handler()
+	tok := mint(s.Priv, []string{"full"}, time.Now().Add(time.Hour))
+	if code, _ := post(t, h, s.ComputePath, req(tok, "3333333333333333", time.Now())); code != 200 {
+		t.Fatalf("first: %d", code)
+	}
+	if code, _ := post(t, h, s.ComputePath, req(tok, "4444444444444444", time.Now())); code != http.StatusTooManyRequests {
+		t.Fatalf("second: %d, want 429", code)
+	}
+}

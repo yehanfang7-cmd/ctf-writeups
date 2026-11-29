@@ -9,9 +9,11 @@ license.Verify                    internal/license/license.go        離線授�
 license.(*State).allowed          internal/license/license.go        折算最終授權決策                   經 vmp.CriticalCombine(第6層)
 license.(*State).FullPrecision    internal/license/license.go        核心演算法閘門                     擴散,不回傳裸 bool
 license.(*State).Observe          internal/license/license.go        延遲靜默反應(倒數後 exit 0)       第4層延遲觸發
-license.parseToken                internal/license/license.go        token 簽章/到期驗證                garble;正式版換後端非對稱簽章
+license.parseToken                internal/license/license.go        token 簽章/到期驗證(Ed25519 公鑰)  garble;用戶端只有公鑰,無法簽發
 license.VerifyOnline              internal/license/online.go         線上授權(nonce/pinning/離線容忍)  第5層後端化入口
-license.verifyServerSig           internal/license/online.go         伺服器回應簽章驗證                 第5層
+lictoken.Parse / Verify            internal/lictoken/lictoken.go      token 與伺服器回應的 Ed25519 驗證  第5層(不含金鑰)
+backend.SigningKey                internal/backend/config.go         ★伺服器簽章私鑰                    只在伺服器;verify.ps1 確認不在用戶端
+backend.(*Abuse).Check            internal/backend/abuse.go          oracle 防護(頻率/配額/探測)        第5層伺服器端
 vmp.CriticalCombine               internal/vmp/vmp_sdk.go            最敏感單一決策(折算三片段)       ★第6層 VMProtect 虛擬化目標
 backend.Signal                    internal/backend/signal.go         ★值錢的核心演算法(已搬到伺服器)    ★第5層已完成:用戶端 exe 不含此函式
 guard.Check / antiDebug           internal/guard/*.go                反調試 + 完整性自檢                第4層(cgo 原生,garble 不動 C)

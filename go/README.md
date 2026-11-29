@@ -80,7 +80,7 @@ critical-funcs.txt       §1 關鍵函式盤點
 
 ## 重要前提(規格書 §0、§11)
 
-- 本地任何金鑰都等於已洩露;`build/secrets.src.json` 裡的 `LICENSE_SALT`、`DEVICE_HMAC_SECRET` 只是 demo 方便。**正式版長期金鑰必須由 server 下發。**
+- 本地任何金鑰都等於已洩露,所以用戶端只放**公鑰**:授權 token 和伺服器回應都是 Ed25519 簽章,私鑰只在 `cmd/sentinel-server`。`DEVICE_HMAC_SECRET` 只用來雜湊裝置指紋,洩露了也簽不出授權。
 - 每做完一層都要**回歸測試**(`go test ./...`、跑 exe 比對授權/未授權/篡改三種輸出)。
 - garble **不做控制流平坦化**;控制流靠層 6 的 VMProtect 補。
 - 真實環境別把含真實密鑰的 build 上傳 VirusTotal。

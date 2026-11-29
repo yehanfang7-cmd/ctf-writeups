@@ -75,12 +75,14 @@
 - 伺服器端每次運算都會重新驗證 token、feature 和到期時間,並做防重放:`ts` ±5 分鐘,nonce 10 分鐘內不能重複。另外限制輸入大小。
 - 動機:第 0 層實驗的盲測中,四個 AI 分析員都從 garble 版 exe 完整還原出當時還在本地的演算法(`docs/layer0-experiment.md`)。
 - 授權協定(`internal/license/online.go`):
-  - **線上驗證**:POST `{token, nonce, fingerprint, ts}`;伺服器須回**原樣 nonce**(防重放)+ 簽章。
+  - **線上驗證**:POST `{token, nonce, fingerprint, ts}`;伺服器須回**原樣 nonce**(防重放)+ Ed25519 簽章(涵蓋指紋和寬限截止時間)。
   - **憑證綁定**:`VerifyPeerCertificate` 對 `LICENSE_PUBKEY_PIN` 做 pinning。
   - **裝置指紋**:`device.Fingerprint()` 對機器屬性做 HMAC,原始識別不外洩。
-  - **離線容忍**:成功後寫帶簽章、綁指紋、有寬限期(預設 72h)的 grant 快取;斷網時於寬限內可用。快取被手改 features/expiry 會因 HMAC 不符而失效。
+  - **離線容忍**:成功後把伺服器簽章過的回應原樣存成 grant 快取(綁指紋、伺服器決定寬限期,預設 72h);斷網時於寬限內可用。用戶端沒有私鑰,手改任何欄位都會驗不過。
 - 本機測試:`go run ./cmd/sentinel-server`(或 `tools/mocklicense serve`),用戶端以 `SENTINEL_API_BASE` 指向它。
-- ⚠️ 待正式化:HMAC 換成伺服器非對稱簽章、真實 TLS pinning、每個 token 的頻率限制。
+- ✅ token 和伺服器回應改用 Ed25519:私鑰只在伺服器,用戶端只放公鑰(`verify.ps1` 掃描確認用戶端 exe 沒有私鑰 seed)。
+- ✅ oracle 防護:每個授權的頻率限制、每日配額、裝置數、最短輸入、探測偵測、稽核(`internal/backend/abuse.go`)。實測見 `docs/research-12h.md`。
+- ⚠️ 待正式化:真實 TLS pinning、私鑰放 KMS、多台伺服器共用限制狀態。
 - 取捨:離線時拿不到完整精度。
 
 ## 層 6 — VMProtect 虛擬化 ⚠️(前置完成,加殼待人工)

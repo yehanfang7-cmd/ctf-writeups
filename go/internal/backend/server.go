@@ -2,6 +2,9 @@ package backend
 
 import (
 	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -47,13 +50,18 @@ const (
 // signing key: it mints tokens and signs every response. The client only ever
 // holds the matching public key (appsecrets.LicenseSigningPubkey).
 type Server struct {
-	Priv        ed25519.PrivateKey
-	Grace       time.Duration // offline grace granted per /license/verify; 0 = DefaultGrace
-	Abuse       *Abuse        // per-license rate limit / quota / probe detection; nil = off
-	RoundSig    int           // round returned values to this many significant digits; 0 = full precision
-	FeatureFull string        // feature name that unlocks full precision
-	LicensePath string        // e.g. /license/verify
-	ComputePath string        // e.g. /signal/compute
+	Priv     ed25519.PrivateKey
+	Grace    time.Duration // offline grace granted per /license/verify; 0 = DefaultGrace
+	Abuse    *Abuse        // per-license rate limit / quota / probe detection; nil = off
+	RoundSig int           // round returned values to this many significant digits; 0 = full precision
+	// Quantum > 0 returns values on an ABSOLUTE grid of this step, after a
+	// keyed per-input dither (see quantize). Experiment I6 showed relative
+	// rounding leaks near f≈0; a plain absolute grid leaks at the rounding
+	// boundaries (bisect the input until the output flips).
+	Quantum     float64
+	FeatureFull string // feature name that unlocks full precision
+	LicensePath string // e.g. /license/verify
+	ComputePath string // e.g. /signal/compute
 	Now         func() time.Time
 
 	mu   sync.Mutex
@@ -148,7 +156,11 @@ func (s *Server) handleCompute(w http.ResponseWriter, r *http.Request) {
 		// (docs/research-12h.md, stage 7).
 		prec = s.RoundSig
 	}
-	value := strconv.FormatFloat(Signal(req.Series), 'g', prec, 64)
+	v := Signal(req.Series)
+	if s.Quantum > 0 {
+		v = s.quantize(v, req.Series)
+	}
+	value := strconv.FormatFloat(v, 'g', prec, 64)
 	writeJSON(w, ComputeResponse{
 		OK:    true,
 		Nonce: req.Nonce,
@@ -224,4 +236,21 @@ func deny(w http.ResponseWriter) {
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// quantize maps v onto the grid Quantum·k using randomized rounding whose
+// random offset u ∈ [0,1) is HMAC(server key, series): fixed for a given input
+// (resending reveals nothing), but unpredictable across inputs, so the grid
+// boundaries cannot be located by bisection. An attacker is left with noise
+// of about Quantum/√12 per distinct input, i.e. constants to ~Quantum/√N.
+func (s *Server) quantize(v float64, series []float64) float64 {
+	m := hmac.New(sha256.New, s.Priv.Seed())
+	m.Write([]byte("dither|"))
+	var b [8]byte
+	for _, x := range series {
+		binary.LittleEndian.PutUint64(b[:], math.Float64bits(x))
+		m.Write(b[:])
+	}
+	u := float64(binary.LittleEndian.Uint64(m.Sum(nil))>>11) / (1 << 53)
+	return math.Floor(v/s.Quantum+u) * s.Quantum
 }

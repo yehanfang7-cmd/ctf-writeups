@@ -155,3 +155,26 @@ func TestComputeRoundSig(t *testing.T) {
 		t.Fatalf("code=%d value=%q, want -0.00628623", code, cr.Value)
 	}
 }
+
+func TestQuantizeDitherDeterministicAndBounded(t *testing.T) {
+	s := newTestServer()
+	s.Quantum = 1e-6
+	r := []float64{1, 2, 3}
+	a, b := s.quantize(0.123456789, r), s.quantize(0.123456789, r)
+	if a != b {
+		t.Fatal("same input must give the same output")
+	}
+	if math.Abs(a-0.123456789) > 1e-6 {
+		t.Fatalf("error %g exceeds one quantum", a-0.123456789)
+	}
+	// Across inputs the rounding direction varies (boundaries not fixed).
+	up := 0
+	for i := 0; i < 200; i++ {
+		if s.quantize(0.1234565, []float64{float64(i)}) > 0.1234565 {
+			up++
+		}
+	}
+	if up < 60 || up > 140 {
+		t.Fatalf("dither looks biased: %d/200 rounded up", up)
+	}
+}

@@ -26,11 +26,13 @@ func main() {
 	rate := flag.Float64("rate", 0, "override refill rate, requests/second (0 = policy default)")
 	domain := flag.String("domain", "", "accepted series RMS range \"min,max\" (empty = off)")
 	roundSig := flag.Int("round", 0, "round returned values to N significant digits (0 = full precision)")
+	quantum := flag.Float64("quantum", 0, "return values on an absolute grid of this step with keyed dither (0 = off)")
 	auditPath := flag.String("audit", "", "append one JSON line per compute decision to this file")
 	flag.Parse()
 
 	b := backend.NewDemo()
 	b.RoundSig = *roundSig
+	b.Quantum = *quantum
 	switch *abuse {
 	case "off":
 		b.Abuse = nil

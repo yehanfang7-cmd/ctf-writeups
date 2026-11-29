@@ -60,8 +60,13 @@ Check "go test ./... green" ($LASTEXITCODE -eq 0)
 Write-Host "==> building" -ForegroundColor Cyan
 $exe = "bin\sentinel_verify.exe"
 New-Item -ItemType Directory -Force -Path bin | Out-Null
-& $go run ./tools/securegen | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "securegen failed (is build/secrets.src.json present?)" }
+if (Test-Path (Join-Path $root 'build\secrets.src.json')) {
+    & $go run ./tools/securegen | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "securegen failed" }
+} else {
+    # CI: plaintext source is gitignored; use the committed ciphertext as-is.
+    Write-Host "  [INFO] build/secrets.src.json absent - using committed internal/appsecrets/secrets_gen.go"
+}
 if ($Dev) {
   & $go build -o $exe ./cmd/sentinel
 } else {

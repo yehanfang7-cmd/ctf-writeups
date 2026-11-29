@@ -33,6 +33,8 @@ type Abuse struct {
 	// of the last ProbeWindow requests are probes, the subject is flagged and
 	// every later compute is denied until an operator clears it.
 	ProbeMaxDiff int
+	ProbeRelTol  float64 // residual threshold, relative to the series' spread
+	TinyScale    float64 // all |x| below this counts as a probe; 0 = off
 	ProbeWindow  int
 	ProbeRatio   float64
 	// Audit receives one JSON line per decision (nil = no audit).
@@ -72,7 +74,8 @@ func DefaultAbuse() *Abuse {
 		DailyQuota:   1000,
 		MaxDevices:   3,
 		MinSeries:    8,
-		ProbeMaxDiff: 2, ProbeWindow: 50, ProbeRatio: 0.3,
+		ProbeMaxDiff: 2, ProbeRelTol: 0.05, TinyScale: 1e-3,
+		ProbeWindow: 50, ProbeRatio: 0.3,
 	}
 }
 
@@ -172,29 +175,83 @@ func (a *Abuse) decide(st *subState, now time.Time, fp string, series []float64)
 	return Allow, ""
 }
 
-// isProbe reports whether series is a near-copy (1..ProbeMaxDiff positions
-// changed) of a recent same-length series.
+// isProbe reports whether series looks like a synthetic measurement rather
+// than real data. Two signatures (docs/research-12h.md, experiments A–C):
+//
+//  1. Tiny-scale input: every |x| < TinyScale. Linearising f around 0 is the
+//     cheapest way to read off per-position weights.
+//  2. Affine near-copy of a recent same-length series r: after the best
+//     least-squares fit s ≈ a·r + b, only 1..ProbeMaxDiff positions deviate
+//     by more than ProbeRelTol of s's spread. This covers one-at-a-time
+//     changes, "one point + tiny noise elsewhere", and scaled/shifted copies.
+//     An exact repeat reveals nothing new and is not a probe.
 func (a *Abuse) isProbe(st *subState, series []float64) bool {
-	for _, r := range st.recent {
-		if len(r) != len(series) {
-			continue
-		}
-		diff := 0
-		for i := range r {
-			if r[i] != series[i] {
-				diff++
-				if diff > a.ProbeMaxDiff {
-					break
-				}
+	if a.TinyScale > 0 {
+		tiny := true
+		for _, x := range series {
+			if math.Abs(x) >= a.TinyScale {
+				tiny = false
+				break
 			}
 		}
-		// An exact repeat reveals nothing new (honest clients re-run the same
-		// input); only small perturbations are probes.
-		if diff >= 1 && diff <= a.ProbeMaxDiff {
+		if tiny {
+			return true
+		}
+	}
+	for _, r := range st.recent {
+		if len(r) == len(series) && affineNearCopy(r, series, a.ProbeMaxDiff, a.ProbeRelTol) {
 			return true
 		}
 	}
 	return false
+}
+
+// affineNearCopy fits s ≈ k·r + c and counts positions whose residual exceeds
+// tol·spread(s). It is a near copy when 1..maxDiff positions deviate, or when
+// none deviate but s is not an exact repeat (a rescaled/shifted/noised copy).
+func affineNearCopy(r, s []float64, maxDiff int, tol float64) bool {
+	n := float64(len(r))
+	var mr, ms float64
+	for i := range r {
+		mr += r[i]
+		ms += s[i]
+	}
+	mr /= n
+	ms /= n
+	var srr, srs, sss float64
+	for i := range r {
+		dr, ds := r[i]-mr, s[i]-ms
+		srr += dr * dr
+		srs += dr * ds
+		sss += ds * ds
+	}
+	k := 0.0
+	if srr > 0 {
+		k = srs / srr
+	}
+	c := ms - k*mr
+	spread := math.Sqrt(sss / n)
+	if spread == 0 {
+		spread = math.Abs(ms)
+	}
+	if spread == 0 {
+		return false
+	}
+	// Robust: refit excluding the largest residuals is overkill here; a single
+	// big deviation inflates k only mildly for n >= 8.
+	exact, dev := true, 0
+	for i := range r {
+		if r[i] != s[i] {
+			exact = false
+		}
+		if math.Abs(s[i]-(k*r[i]+c)) > tol*spread {
+			dev++
+			if dev > maxDiff {
+				return false
+			}
+		}
+	}
+	return !exact
 }
 
 func (a *Abuse) audit(now time.Time, sub, fp string, n int, d Decision, why string, st *subState) {

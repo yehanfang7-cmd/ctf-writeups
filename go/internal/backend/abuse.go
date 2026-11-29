@@ -35,8 +35,18 @@ type Abuse struct {
 	ProbeMaxDiff int
 	ProbeRelTol  float64 // residual threshold, relative to the series' spread
 	TinyScale    float64 // all |x| below this counts as a probe; 0 = off
-	ProbeWindow  int
-	ProbeRatio   float64
+	// LowDiversity: a series whose distinct |x| values number at most
+	// max(3, n/LowDiversityDiv) is a designed input (impulses, constants,
+	// ±a Rademacher / binary designs), whatever its length. 0 = off.
+	LowDiversityDiv int
+	// MaxProbes flags a license once its lifetime count of DESIGNED inputs
+	// (tiny-scale or low-diversity, which real data does not produce) reaches
+	// this, so a slow attacker cannot stay under ProbeRatio forever. Affine
+	// near-copies are left to the ratio window: honest users do edit inputs.
+	// 0 = off.
+	MaxProbes   int
+	ProbeWindow int
+	ProbeRatio  float64
 	// Audit receives one JSON line per decision (nil = no audit).
 	Audit io.Writer
 
@@ -55,6 +65,7 @@ type subState struct {
 	probes   []bool      // parallel to recent
 	next     int
 	flagged  bool
+	probeSum int // lifetime probes
 	flagTime time.Time
 }
 
@@ -75,6 +86,7 @@ func DefaultAbuse() *Abuse {
 		MaxDevices:   3,
 		MinSeries:    8,
 		ProbeMaxDiff: 2, ProbeRelTol: 0.05, TinyScale: 1e-3,
+		LowDiversityDiv: 4, MaxProbes: 60,
 		ProbeWindow: 50, ProbeRatio: 0.3,
 	}
 }
@@ -147,7 +159,7 @@ func (a *Abuse) decide(st *subState, now time.Time, fp string, series []float64)
 	st.devices[fp] = true
 
 	if a.ProbeWindow > 0 {
-		probe := a.isProbe(st, series)
+		probe, designed := a.isProbe(st, series)
 		if len(st.recent) < a.ProbeWindow {
 			st.recent = append(st.recent, append([]float64(nil), series...))
 			st.probes = append(st.probes, probe)
@@ -168,6 +180,13 @@ func (a *Abuse) decide(st *subState, now time.Time, fp string, series []float64)
 				return Denied, "probe-flag"
 			}
 		}
+		if designed {
+			st.probeSum++
+			if a.MaxProbes > 0 && st.probeSum >= a.MaxProbes {
+				st.flagged, st.flagTime = true, now
+				return Denied, "probe-total"
+			}
+		}
 		if probe {
 			return Allow, "probe"
 		}
@@ -176,7 +195,7 @@ func (a *Abuse) decide(st *subState, now time.Time, fp string, series []float64)
 }
 
 // isProbe reports whether series looks like a synthetic measurement rather
-// than real data. Two signatures (docs/research-12h.md, experiments A–C):
+// than real data. Signatures (docs/research-12h.md, experiments A–D):
 //
 //  1. Tiny-scale input: every |x| < TinyScale. Linearising f around 0 is the
 //     cheapest way to read off per-position weights.
@@ -185,7 +204,10 @@ func (a *Abuse) decide(st *subState, now time.Time, fp string, series []float64)
 //     by more than ProbeRelTol of s's spread. This covers one-at-a-time
 //     changes, "one point + tiny noise elsewhere", and scaled/shifted copies.
 //     An exact repeat reveals nothing new and is not a probe.
-func (a *Abuse) isProbe(st *subState, series []float64) bool {
+//  3. Low diversity: few distinct magnitudes (impulses, constants, ±a
+//     designs), checked without reference to history so changing the length
+//     between experiments does not help.
+func (a *Abuse) isProbe(st *subState, series []float64) (probe, designed bool) {
 	if a.TinyScale > 0 {
 		tiny := true
 		for _, x := range series {
@@ -195,15 +217,34 @@ func (a *Abuse) isProbe(st *subState, series []float64) bool {
 			}
 		}
 		if tiny {
-			return true
+			return true, true
 		}
+	}
+	if a.LowDiversityDiv > 0 && lowDiversity(series, a.LowDiversityDiv) {
+		return true, true
 	}
 	for _, r := range st.recent {
 		if len(r) == len(series) && affineNearCopy(r, series, a.ProbeMaxDiff, a.ProbeRelTol) {
-			return true
+			return true, false
 		}
 	}
-	return false
+	return false, false
+}
+
+// lowDiversity reports whether s uses very few distinct magnitudes.
+func lowDiversity(s []float64, div int) bool {
+	limit := len(s) / div
+	if limit < 3 {
+		limit = 3
+	}
+	seen := make(map[float64]struct{}, limit+1)
+	for _, x := range s {
+		seen[math.Abs(x)] = struct{}{}
+		if len(seen) > limit {
+			return false
+		}
+	}
+	return true
 }
 
 // affineNearCopy fits s ≈ k·r + c and counts positions whose residual exceeds
@@ -272,6 +313,6 @@ func (a *Abuse) Clear(sub string) {
 	defer a.mu.Unlock()
 	if st := a.subs[sub]; st != nil {
 		st.flagged = false
-		st.recent, st.probes, st.next = nil, nil, 0
+		st.recent, st.probes, st.next, st.probeSum = nil, nil, 0, 0
 	}
 }

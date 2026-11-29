@@ -166,6 +166,16 @@ func TestAbuseHonestWorkloadsFalsePositives(t *testing.T) {
 			return long[i : i+32]
 		}, true},
 		{"10% one-point edits", editRate(0.10), true},
+		// Known limitation: low-diversity data (small integer counts) looks
+		// like a designed input. Products with such data must set
+		// LowDiversityDiv = 0 or rely on the other signals.
+		{"small integer counts 0..5", func(r *rand.Rand, _ []float64, i int) []float64 {
+			s := make([]float64, 8+r.Intn(56))
+			for j := range s {
+				s[j] = float64(r.Intn(6))
+			}
+			return s
+		}, false},
 		{"20% one-point edits", editRate(0.20), false},
 		{"40% one-point edits", editRate(0.40), false},
 	}

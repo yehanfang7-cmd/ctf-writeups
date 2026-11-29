@@ -2,6 +2,7 @@ package backend
 
 import (
 	"bytes"
+	"fmt"
 	"math/rand"
 	"strings"
 	"testing"
@@ -218,5 +219,41 @@ func TestAbuseDomain(t *testing.T) {
 	}
 	if d, why := a.CheckWhy("u", "fp", small); d != Denied || why != "domain" {
 		t.Fatalf("small-amplitude input: %v %s", d, why)
+	}
+}
+
+// Cross-license detection must tolerate many honest users working on the
+// same public datasets (identical inputs are repeats, light edits are rare).
+func TestAbuseCrossLicenseSharedDataFalsePositives(t *testing.T) {
+	for _, editP := range []float64{0, 0.05, 0.10} {
+		a := newAbuse(&fakeClock{time.Unix(1e9, 0)})
+		a.RatePerSec, a.DailyQuota = 0, 0
+		a.GlobalWindow, a.MaxCrossCopies = 5000, 5
+		r := rand.New(rand.NewSource(7))
+		pool := make([][]float64, 50) // public datasets everyone uses
+		for i := range pool {
+			pool[i] = randSeries(r, 8+r.Intn(56))
+		}
+		suspended := map[string]bool{}
+		for i := 0; i < 20000; i++ {
+			u := fmt.Sprintf("user%d", r.Intn(40))
+			var s []float64
+			switch {
+			case r.Float64() < 0.5:
+				s = randSeries(r, 8+r.Intn(56)) // private data
+			default:
+				s = append([]float64(nil), pool[r.Intn(len(pool))]...)
+				if r.Float64() < editP {
+					s[r.Intn(len(s))] += r.NormFloat64()
+				}
+			}
+			if a.Check(u, u, s) == Denied {
+				suspended[u] = true
+			}
+		}
+		t.Logf("shared data, %.0f%% light edits: %d/40 users suspended", editP*100, len(suspended))
+		if editP == 0 && len(suspended) > 0 {
+			t.Errorf("exact sharing must never suspend")
+		}
 	}
 }

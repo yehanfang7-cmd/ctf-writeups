@@ -53,12 +53,27 @@ type Abuse struct {
 	MaxProbes   int
 	ProbeWindow int
 	ProbeRatio  float64
+	// GlobalWindow > 0 also compares each request against the last
+	// GlobalWindow requests of ALL licenses, so a Sybil attacker cannot hide
+	// related probes by spreading them over many licenses. 0 = off.
+	GlobalWindow int
+	// MaxCrossCopies flags a license after this many near copies of other
+	// licenses' inputs. Kept low because a Sybil attacker splits every
+	// per-license budget k ways. 0 = off.
+	MaxCrossCopies int
 	// Audit receives one JSON line per decision (nil = no audit).
 	Audit io.Writer
 
-	mu    sync.Mutex
-	subs  map[string]*subState
-	clock func() time.Time
+	mu     sync.Mutex
+	subs   map[string]*subState
+	global []globalEntry
+	gnext  int
+	clock  func() time.Time
+}
+
+type globalEntry struct {
+	sub    string
+	series []float64
 }
 
 type subState struct {
@@ -71,7 +86,9 @@ type subState struct {
 	probes   []bool      // parallel to recent
 	next     int
 	flagged  bool
-	probeSum int // lifetime probes
+	probeSum int // lifetime designed inputs
+	crossSum int // lifetime near copies of other licenses' inputs
+	sub      string
 	flagTime time.Time
 }
 
@@ -127,10 +144,13 @@ func (a *Abuse) CheckWhy(sub, fp string, series []float64) (Decision, string) {
 	now := a.now()
 	st := a.subs[sub]
 	if st == nil {
-		st = &subState{tokens: a.Burst, last: now}
+		st = &subState{tokens: a.Burst, last: now, sub: sub}
 		a.subs[sub] = st
 	}
 	d, why := a.decide(st, now, fp, series)
+	if d == Allow {
+		a.remember(sub, series)
+	}
 	a.audit(now, sub, fp, len(series), d, why, st)
 	return d, why
 }
@@ -180,7 +200,14 @@ func (a *Abuse) decide(st *subState, now time.Time, fp string, series []float64)
 	st.devices[fp] = true
 
 	if a.ProbeWindow > 0 {
-		probe, designed := a.isProbe(st, series)
+		probe, designed, cross := a.isProbe(st, series)
+		if cross {
+			st.crossSum++
+			if a.MaxCrossCopies > 0 && st.crossSum >= a.MaxCrossCopies {
+				st.flagged, st.flagTime = true, now
+				return Denied, "cross-copy"
+			}
+		}
 		if len(st.recent) < a.ProbeWindow {
 			st.recent = append(st.recent, append([]float64(nil), series...))
 			st.probes = append(st.probes, probe)
@@ -228,7 +255,7 @@ func (a *Abuse) decide(st *subState, now time.Time, fp string, series []float64)
 //  3. Low diversity: few distinct magnitudes (impulses, constants, ±a
 //     designs), checked without reference to history so changing the length
 //     between experiments does not help.
-func (a *Abuse) isProbe(st *subState, series []float64) (probe, designed bool) {
+func (a *Abuse) isProbe(st *subState, series []float64) (probe, designed, cross bool) {
 	if a.TinyScale > 0 {
 		tiny := true
 		for _, x := range series {
@@ -238,18 +265,38 @@ func (a *Abuse) isProbe(st *subState, series []float64) (probe, designed bool) {
 			}
 		}
 		if tiny {
-			return true, true
+			return true, true, false
 		}
 	}
 	if a.LowDiversityDiv > 0 && lowDiversity(series, a.LowDiversityDiv) {
-		return true, true
+		return true, true, false
 	}
 	for _, r := range st.recent {
 		if len(r) == len(series) && affineNearCopy(r, series, a.ProbeMaxDiff, a.ProbeRelTol) {
-			return true, false
+			return true, false, false
 		}
 	}
-	return false, false
+	for _, g := range a.global {
+		// A near copy of ANOTHER license's recent input is what a Sybil
+		// attacker produces and honest users almost never do.
+		if g.sub != st.sub && len(g.series) == len(series) && affineNearCopy(g.series, series, a.ProbeMaxDiff, a.ProbeRelTol) {
+			return true, false, true
+		}
+	}
+	return false, false, false
+}
+
+func (a *Abuse) remember(sub string, series []float64) {
+	if a.GlobalWindow <= 0 {
+		return
+	}
+	e := globalEntry{sub, append([]float64(nil), series...)}
+	if len(a.global) < a.GlobalWindow {
+		a.global = append(a.global, e)
+		return
+	}
+	a.global[a.gnext] = e
+	a.gnext = (a.gnext + 1) % a.GlobalWindow
 }
 
 // lowDiversity reports whether s uses very few distinct magnitudes.
@@ -334,6 +381,6 @@ func (a *Abuse) Clear(sub string) {
 	defer a.mu.Unlock()
 	if st := a.subs[sub]; st != nil {
 		st.flagged = false
-		st.recent, st.probes, st.next, st.probeSum = nil, nil, 0, 0
+		st.recent, st.probes, st.next, st.probeSum, st.crossSum = nil, nil, 0, 0, 0
 	}
 }

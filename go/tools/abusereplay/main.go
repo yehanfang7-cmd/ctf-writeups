@@ -2,7 +2,7 @@
 // tools/oracle query log through backend.Abuse (with the logged timestamps) and
 // reports when and why the policy would have stopped that attacker.
 //
-//	abusereplay [-norate] [-noprobe] [-minseries N] queries.log
+//	abusereplay [-norate] [-noprobe] [-minseries N] [-subs K] queries.log
 package main
 
 import (
@@ -22,6 +22,9 @@ func main() {
 	norate := flag.Bool("norate", false, "disable rate limit and quota")
 	noprobe := flag.Bool("noprobe", false, "disable probe detection")
 	minSeries := flag.Int("minseries", -1, "override MinSeries")
+	subs := flag.Int("subs", 1, "spread the log over this many licenses (Sybil attacker)")
+	smart := flag.Bool("smart", false, "Sybil assigns each query to a license with no same-length query in its last 50 (defeats per-license near-copy checks)")
+	global := flag.Bool("global", false, "enable cross-license near-copy detection")
 	flag.Parse()
 
 	a := backend.DefaultAbuse()
@@ -34,7 +37,11 @@ func main() {
 	if *minSeries >= 0 {
 		a.MinSeries = *minSeries
 	}
+	if *global {
+		a.GlobalWindow, a.MaxCrossCopies = 5000, 5
+	}
 	var now time.Time
+	lastLens := make([][]int, *subs)
 	a.SetClock(func() time.Time { return now })
 
 	f, err := os.Open(flag.Arg(0))
@@ -58,7 +65,16 @@ func main() {
 			continue
 		}
 		n++
-		d, why := a.CheckWhy("attacker", "fp", s)
+		idx := (n - 1) % *subs
+		if *smart {
+			idx = pickLicense(lastLens, len(s), n)
+		}
+		lastLens[idx] = append(lastLens[idx], len(s))
+		if len(lastLens[idx]) > 50 {
+			lastLens[idx] = lastLens[idx][1:]
+		}
+		sub := fmt.Sprintf("attacker-%d", idx)
+		d, why := a.CheckWhy(sub, sub, s)
 		if d == backend.Allow {
 			allowed++
 		}
@@ -73,4 +89,22 @@ func main() {
 	for k, v := range counts {
 		fmt.Printf("  %-11s count=%d first_at=%d\n", k, v, first[k])
 	}
+}
+
+// pickLicense prefers a license whose last 50 queries have no series of this
+// length; among those (or failing that) it takes the least-used one.
+func pickLicense(lastLens [][]int, n, i int) int {
+	best, bestScore := 0, 1<<30
+	for k, ls := range lastLens {
+		score := len(ls)
+		for _, l := range ls {
+			if l == n {
+				score += 1000
+			}
+		}
+		if score < bestScore {
+			best, bestScore = k, score
+		}
+	}
+	return best
 }

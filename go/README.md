@@ -65,15 +65,19 @@ internal/secure/         層3 執行期 AES-GCM 解密 + 金鑰混合(keymix)
 internal/appsecrets/     層3 產生的密文(secrets_gen.go,由 securegen 重生)
 internal/license/        授權:擴散三片段、延遲靜默反應、線上/離線驗證
 internal/guard/          層4 cgo 反調試 + .text 完整性自檢(+ 非 Windows stub)
-internal/backend/        ★層5 伺服器端:值錢的演算法、係數、token 驗證、防重放
+internal/backend/        ★層5 伺服器端:值錢的演算法、Ed25519 私鑰、token 驗證、防重放、oracle 防護(abuse.go)
+internal/lictoken/       層5 Ed25519 token 與回應簽章格式(用戶端與伺服器共用,不含金鑰)
 internal/core/           層5 用戶端薄殼:呼叫後端,失敗時回傳不含機密的預覽值
 internal/vmp/            層6 VMProtect 標記的原生函式(stub + SDK 兩版)
 internal/device/         層5 裝置指紋(HMAC)
 tools/securegen/         層3 build 前字串加密 code-gen
-tools/mocklicense/       層5 token minter(serve 子命令 = 跑 backend)
+tools/mocklicense/       層5 token minter(mint / mint-foreign / serve)
+tools/minidbg/           層4 回歸:最小 Win32 debugger,verify.ps1 用來確認被調試時只得預覽值
+tools/oracle/            研究:扮演合法授權用戶直接查詢 /signal/compute
+tools/abusereplay/       研究:把查詢紀錄重播進 oracle 防護,量測第幾筆會被抓、Sybil 分配
 internal/bait/           層0 實驗:誘餌文字(預設不啟用)
 scripts/                 build / 完整性回填 / VirusTotal 掃描
-docs/                    hardening-report、vmprotect-manual、backend-architecture
+docs/                    hardening-report、vmprotect-manual、backend-architecture、research-12h(oracle 攻擊研究)
 sensitive-strings.txt    §1 敏感字串盤點
 critical-funcs.txt       §1 關鍵函式盤點
 ```

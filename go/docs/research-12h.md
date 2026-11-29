@@ -320,3 +320,18 @@ v3 的誤判率（50 個模擬用戶 × 1000 次請求）：
    - 授權要有實名或付款驗證（KYC），讓買 50 個授權變得昂貴、可追溯；
    - 授權條款明文禁止逆向和擬合，稽核紀錄是證據；
    - 每個授權的價格要高於「攻擊者自己重新開發這個演算法」的成本。
+
+## 階段 6：第 4 層在真正的 debugger 底下（自動化）
+
+`hardening-report.md` 原本有一項「用 debugger 附加時走假邏輯」一直是 `[~]`（程式碼就位，但沒實測）。
+
+- 新增 `tools/minidbg`：一個最小的 Win32 debugger。它用 `DEBUG_ONLY_THIS_PROCESS` 建立子程序，只處理 debug event，不下斷點也不單步執行。對目標程式來說，`IsDebuggerPresent` 和 `NtQueryInformationProcess` 的三種查詢都會看到 debugger，和 x64dbg、WinDbg 一樣。
+- `verify.ps1` 新增兩項檢查：
+  - **對照組**：debugger 底下沒有授權的執行，輸出等於預覽值，證明 minidbg 會正確轉發輸出；
+  - **主檢查**：debugger 底下用有效 token 線上執行，**只拿到預覽值 `0.5`**。同一個指令不掛 debugger 時，得到完整精度值 `0.2790152624`。
+- `verify.ps1` 和 `-Dev` 都是 ALL CHECKS PASSED。CI 也會跑這兩項。
+
+限制：
+
+- 沒有測 x64dbg 加 ScyllaHide 這類反反調試外掛。它們會 hook PEB 旗標和 `NtQueryInformationProcess`，很可能讓 API 類的偵測失效，剩下 200 ms 時間差和 `.text` 完整性檢查。
+- 但在第 5 層 + Ed25519 之後，繞過第 4 層的收穫很小：用戶端沒有演算法也沒有簽章金鑰。debugger 能看到的只有使用者自己的 token，和伺服器本來就會回給他的數值。所以我把時間優先花在 oracle 防護上。

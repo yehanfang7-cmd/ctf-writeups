@@ -174,6 +174,18 @@ try {
   [IO.File]::WriteAllBytes($tamExe,$b)
   $tam = Signal $tamExe @("--online","--token",$tok,"--series",$script:series)
   Check "tampered .text triggers silent degrade (even online)" ($null -ne $tam -and $tam -eq $unl) ("tampered=$tam (expected preview=$unl)")
+
+  # Layer 4 under a real Win32 debugger (tools/minidbg: DEBUG_ONLY_THIS_PROCESS,
+  # pumps events only). A licensed online run must silently fall back to the
+  # preview. Control: the same debugger relays an unlicensed run unchanged,
+  # so a broken debugger cannot masquerade as detection.
+  $dbgExe = "bin\sentinel_verify_minidbg.exe"
+  & $go build -o $dbgExe ./tools/minidbg
+  if ($LASTEXITCODE -ne 0) { throw "minidbg build failed" }
+  $dbgCtl = Signal $dbgExe @($exe,"--series",$script:series)
+  $dbgLic = Signal $dbgExe @($exe,"--online","--token",$tok,"--series",$script:series)
+  Check "debugger relays output (control)" ($null -ne $dbgCtl -and $dbgCtl -eq $unl) ("debugged-unlicensed=$dbgCtl preview=$unl")
+  Check "debugger attached -> licensed online run gets only the preview" ($null -ne $dbgLic -and $dbgLic -eq $unl) ("debugged-licensed=$dbgLic (expected preview=$unl, normal licensed=$lic)")
 } finally {
   if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
   Remove-Item Env:SENTINEL_API_BASE -ErrorAction SilentlyContinue
@@ -181,7 +193,7 @@ try {
 
 # ---- cleanup ----
 Start-Sleep -Milliseconds 300
-Remove-Item $exe,$tamExe,$serverExe -ErrorAction SilentlyContinue
+Remove-Item $exe,$tamExe,$serverExe,$dbgExe -ErrorAction SilentlyContinue
 
 Write-Host ""
 if ($script:fails -eq 0) {

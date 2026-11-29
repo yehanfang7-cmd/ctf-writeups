@@ -203,3 +203,20 @@ func TestAbuseHonestWorkloadsFalsePositives(t *testing.T) {
 		}
 	}
 }
+
+func TestAbuseDomain(t *testing.T) {
+	a := newAbuse(&fakeClock{time.Unix(1e9, 0)})
+	a.RatePerSec = 0
+	a.DomainMinRMS, a.DomainMaxRMS = 0.1, 100
+	r := rand.New(rand.NewSource(5))
+	if a.Check("u", "fp", randSeries(r, 8)) != Allow {
+		t.Fatal("in-domain allowed")
+	}
+	small := randSeries(r, 8)
+	for i := range small {
+		small[i] *= 0.01
+	}
+	if d, why := a.CheckWhy("u", "fp", small); d != Denied || why != "domain" {
+		t.Fatalf("small-amplitude input: %v %s", d, why)
+	}
+}

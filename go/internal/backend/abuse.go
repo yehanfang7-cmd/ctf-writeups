@@ -27,6 +27,12 @@ type Abuse struct {
 	// MinSeries rejects series shorter than this. Real workloads send long
 	// series; single-element probes isolate one term of the formula.
 	MinSeries int
+	// Domain bounds the series' RMS to what the product's real data looks
+	// like (0 = off). Out-of-domain inputs are denied and count as designed
+	// inputs. Small-amplitude random inputs are the one probe no generic
+	// detector can tell from data (experiment F), so this is product-specific
+	// knowledge doing the work.
+	DomainMinRMS, DomainMaxRMS float64
 	// Probe detection: a request is a "probe" when its series differs from one
 	// of the subject's recent same-length series in at most ProbeMaxDiff
 	// positions (finite-difference / one-at-a-time probing). Once ProbeRatio
@@ -135,6 +141,21 @@ func (a *Abuse) decide(st *subState, now time.Time, fp string, series []float64)
 	}
 	if a.MinSeries > 0 && len(series) < a.MinSeries {
 		return Denied, "short"
+	}
+	if a.DomainMinRMS > 0 || a.DomainMaxRMS > 0 {
+		var ss float64
+		for _, x := range series {
+			ss += x * x
+		}
+		rms := math.Sqrt(ss / float64(len(series)))
+		if rms < a.DomainMinRMS || (a.DomainMaxRMS > 0 && rms > a.DomainMaxRMS) {
+			st.probeSum++
+			if a.MaxProbes > 0 && st.probeSum >= a.MaxProbes {
+				st.flagged, st.flagTime = true, now
+				return Denied, "probe-total"
+			}
+			return Denied, "domain"
+		}
 	}
 
 	day := now.UTC().Format("2006-01-02")

@@ -9,6 +9,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -22,6 +23,8 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8099", "listen address")
 	abuse := flag.String("abuse", "default", "oracle defences: default | off | quota-only")
 	quota := flag.Int("quota", 0, "override daily per-license quota (0 = policy default)")
+	rate := flag.Float64("rate", 0, "override refill rate, requests/second (0 = policy default)")
+	domain := flag.String("domain", "", "accepted series RMS range \"min,max\" (empty = off)")
 	auditPath := flag.String("audit", "", "append one JSON line per compute decision to this file")
 	flag.Parse()
 
@@ -37,6 +40,14 @@ func main() {
 	if b.Abuse != nil {
 		if *quota > 0 {
 			b.Abuse.DailyQuota = *quota
+		}
+		if *rate > 0 {
+			b.Abuse.RatePerSec = *rate
+		}
+		if *domain != "" {
+			if _, err := fmt.Sscanf(*domain, "%g,%g", &b.Abuse.DomainMinRMS, &b.Abuse.DomainMaxRMS); err != nil {
+				log.Fatalf("bad -domain: %v", err)
+			}
 		}
 		if *auditPath != "" {
 			f, err := os.OpenFile(*auditPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)

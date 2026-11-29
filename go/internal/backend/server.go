@@ -136,7 +136,9 @@ func (s *Server) handleCompute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, ok := s.verifyToken(req.Token)
-	if !ok || !c.Has(s.FeatureFull) {
+	// Abuse state is keyed by the license subject; a token without one would
+	// share (and evade) per-license limits, so it cannot compute.
+	if !ok || !c.Has(s.FeatureFull) || c.Sub == "" {
 		deny(w)
 		return
 	}

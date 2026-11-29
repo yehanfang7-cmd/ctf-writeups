@@ -33,11 +33,14 @@ type Abuse struct {
 	// detector can tell from data (experiment F), so this is product-specific
 	// knowledge doing the work.
 	DomainMinRMS, DomainMaxRMS float64
-	// Probe detection: a request is a "probe" when its series differs from one
-	// of the subject's recent same-length series in at most ProbeMaxDiff
-	// positions (finite-difference / one-at-a-time probing). Once ProbeRatio
-	// of the last ProbeWindow requests are probes, the subject is flagged and
-	// every later compute is denied until an operator clears it.
+	// Probe detection (see isProbe): designed inputs, and affine near copies
+	// of a recent same-length series where only 1..ProbeMaxDiff positions
+	// deviate after the best fit s ≈ k·r + c. Once ProbeRatio of the last
+	// ProbeWindow requests are probes, the subject is flagged and every later
+	// compute is denied until an operator clears it.
+	//
+	// Memory: up to ProbeWindow series are kept per subject (and GlobalWindow
+	// overall), each up to MaxSeries values.
 	ProbeMaxDiff int
 	ProbeRelTol  float64 // residual threshold, relative to the series' spread
 	TinyScale    float64 // all |x| below this counts as a probe; 0 = off
@@ -243,7 +246,7 @@ func (a *Abuse) decide(st *subState, now time.Time, fp string, series []float64)
 }
 
 // isProbe reports whether series looks like a synthetic measurement rather
-// than real data. Signatures (docs/research-12h.md, experiments A–D):
+// than real data. Signatures (docs/research-12h.md, experiments A–H):
 //
 //  1. Tiny-scale input: every |x| < TinyScale. Linearising f around 0 is the
 //     cheapest way to read off per-position weights.

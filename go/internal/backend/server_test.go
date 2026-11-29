@@ -178,3 +178,11 @@ func TestQuantizeDitherDeterministicAndBounded(t *testing.T) {
 		t.Fatalf("dither looks biased: %d/200 rounded up", up)
 	}
 }
+
+func TestComputeRequiresSubject(t *testing.T) {
+	s := newTestServer()
+	tok := lictoken.Mint(s.Priv, lictoken.Claims{Features: []string{"full"}, Exp: time.Now().Add(time.Hour).Unix()})
+	if code, _ := post(t, s.Handler(), s.ComputePath, req(tok, "6666666666666666", time.Now())); code != http.StatusForbidden {
+		t.Fatalf("token without sub: code=%d, want 403", code)
+	}
+}

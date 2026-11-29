@@ -186,6 +186,11 @@ try {
   $dbgLic = Signal $dbgExe @($exe,"--online","--token",$tok,"--series",$script:series)
   Check "debugger relays output (control)" ($null -ne $dbgCtl -and $dbgCtl -eq $unl) ("debugged-unlicensed=$dbgCtl preview=$unl")
   Check "debugger attached -> licensed online run gets only the preview" ($null -ne $dbgLic -and $dbgLic -eq $unl) ("debugged-licensed=$dbgLic (expected preview=$unl, normal licensed=$lic)")
+  # Naive anti-anti-debug: PEB.BeingDebugged cleared (IsDebuggerPresent lies),
+  # kernel debug port/object still visible -> the NtQueryInformationProcess
+  # probes must still catch it.
+  $dbgPeb = Signal $dbgExe @("-hide-peb",$exe,"--online","--token",$tok,"--series",$script:series)
+  Check "PEB-hidden debugger still detected (debug port/object probes)" ($null -ne $dbgPeb -and $dbgPeb -eq $unl) ("hide-peb-licensed=$dbgPeb (expected preview=$unl)")
 } finally {
   if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force }
   Remove-Item Env:SENTINEL_API_BASE -ErrorAction SilentlyContinue

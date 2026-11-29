@@ -117,7 +117,7 @@
 - [x] 篡改 exe 位元組後完整性檢查觸發(實測:`.text` 翻一 byte → 靜默降級)
 - [x] 授權判斷非單點、無明文錯誤訊息(三片段擴散 + opaque error + 延遲 `exit 0`)
 - [x] 核心邏輯已虛擬化**入口就緒**(`vmp.CriticalCombine` 標記)/ 後端化協定骨架完成
-- [x] 用 debugger 附加時走假邏輯 — `verify.ps1` 用 `tools/minidbg`(真正的 Win32 debugger,`DEBUG_ONLY_THIS_PROCESS`)執行有授權的線上請求,確認只拿到預覽值;對照組確認 debugger 會正確轉發輸出。**未測**:x64dbg + ScyllaHide 這類反反調試外掛(見 `docs/research-12h.md` 階段 6)
+- [x] 用 debugger 附加時走假邏輯 — `verify.ps1` 用 `tools/minidbg`(真正的 Win32 debugger,`DEBUG_ONLY_THIS_PROCESS`)執行有授權的線上請求,確認只拿到預覽值;對照組確認 debugger 會正確轉發輸出。另測「只藏 PEB」的陽春反反調試(`minidbg -hide-peb`)仍被偵測。**未實測**:x64dbg + ScyllaHide,依 hook 清單推論很可能完全繞過(見 `docs/research-12h.md` 階段 9)
 - [x] 核心邏輯確認不在本地 — 演算法只在 `cmd/sentinel-server`;`verify.ps1` 確認用戶端 exe 裡沒有係數的位元組
 - [~] 加殼後功能完整回歸 — **待實機跑過 VMProtect**
 - [~] 最終 exe 已簽章、誤報已評估 — **待人工簽章;掃描腳本已備**

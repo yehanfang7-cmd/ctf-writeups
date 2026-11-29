@@ -7,7 +7,11 @@
 // debugger, exactly as under x64dbg/WinDbg. minidbg only pumps debug events
 // (no breakpoints, no single-stepping) and relays the child's stdout.
 //
-//	minidbg <exe> [args...]
+//	minidbg [-hide-peb] <exe> [args...]
+//
+// -hide-peb mimics the most basic anti-anti-debug tools: when the debuggee is
+// created, minidbg clears PEB.BeingDebugged (so IsDebuggerPresent returns
+// false) but leaves the kernel-side debug port/object visible.
 package main
 
 import (
@@ -36,7 +40,22 @@ var (
 	k32                = syscall.NewLazyDLL("kernel32.dll")
 	waitForDebugEvent  = k32.NewProc("WaitForDebugEvent")
 	continueDebugEvent = k32.NewProc("ContinueDebugEvent")
+	writeProcessMemory = k32.NewProc("WriteProcessMemory")
+	ntQueryInfoProcess = syscall.NewLazyDLL("ntdll.dll").NewProc("NtQueryInformationProcess")
 )
+
+// clearBeingDebugged zeroes PEB.BeingDebugged (offset 2) in the debuggee.
+func clearBeingDebugged(h syscall.Handle) error {
+	var pbi [6]uintptr // PROCESS_BASIC_INFORMATION; PebBaseAddress is [1]
+	if st, _, _ := ntQueryInfoProcess.Call(uintptr(h), 0, uintptr(unsafe.Pointer(&pbi)), unsafe.Sizeof(pbi), 0); st != 0 {
+		return fmt.Errorf("NtQueryInformationProcess: 0x%x", st)
+	}
+	var zero byte
+	if r, _, err := writeProcessMemory.Call(uintptr(h), pbi[1]+2, uintptr(unsafe.Pointer(&zero)), 1, 0); r == 0 {
+		return err
+	}
+	return nil
+}
 
 // debugEvent mirrors DEBUG_EVENT on amd64 (176 bytes; union at offset 16).
 type debugEvent struct {
@@ -48,14 +67,19 @@ type debugEvent struct {
 }
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: minidbg <exe> [args...]")
+	args := os.Args[1:]
+	hidePEB := len(args) > 0 && args[0] == "-hide-peb"
+	if hidePEB {
+		args = args[1:]
+	}
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "usage: minidbg [-hide-peb] <exe> [args...]")
 		os.Exit(2)
 	}
 	// Debug events are delivered to the thread that created the debuggee.
 	runtime.LockOSThread()
 
-	cmd := exec.Command(os.Args[1], os.Args[2:]...)
+	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Stdout, cmd.Stderr, cmd.Stdin = os.Stdout, os.Stderr, os.Stdin
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: debugOnlyThisProcess}
 	if err := cmd.Start(); err != nil {
@@ -81,6 +105,13 @@ func main() {
 			// hFile is the first field of both structs; close it.
 			if h := *(*syscall.Handle)(unsafe.Pointer(&ev.U[0])); h != 0 {
 				syscall.CloseHandle(h)
+			}
+			if ev.Code == createProcessEvent && hidePEB {
+				// CREATE_PROCESS_DEBUG_INFO.hProcess follows hFile.
+				hp := *(*syscall.Handle)(unsafe.Pointer(&ev.U[8]))
+				if err := clearBeingDebugged(hp); err != nil {
+					fmt.Fprintln(os.Stderr, "minidbg: hide-peb:", err)
+				}
 			}
 		case exitProcessEvent:
 			exitCode = *(*uint32)(unsafe.Pointer(&ev.U[0]))

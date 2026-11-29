@@ -14,7 +14,7 @@
 1. **補洞：HMAC → Ed25519。** 舊版的授權金鑰就在用戶端裡，挖出來就能自己簽 token、無限打伺服器。改成私鑰只在伺服器，`verify.ps1` 掃描確認用戶端 exe 沒有私鑰。
 2. **伺服器端 oracle 防護**（`internal/backend/abuse.go`）：頻率限制、每日配額、裝置數、最短輸入、值域、探測偵測 v1→v4、跨授權偵測（預設關閉）、輸出量化加金鑰抖動、稽核紀錄，全部有單元測試和誤判率測試。
 3. **19 個盲測實驗**（A～K，加上 A2、F2、M、MV、R；每個實驗一位不知情的 Claude 分析員），加上 Sybil 重播分析。
-4. **第 4 層真 debugger 自動化回歸**：`tools/minidbg` 加進 `verify.ps1`，並做混淆因素對照。
+4. **第 4 層真 debugger 自動化回歸**：`tools/minidbg` 加進 `verify.ps1`，做了混淆因素對照、VM 重現，以及「只藏 PEB」的反反調試測試。
 
 ### 全部實驗結果（隱藏測試集 300 筆）
 
@@ -86,7 +86,7 @@ esearch-12h\score_all.py` 可以重算總表。
 - 大多數條件只跑了一位分析員。A 和 F 有重複：A 重現（兩次都逐位元複製）；F 不穩定（一次沒被抓，一次第 34 個請求就被停權）。
 - 每位分析員只有 80～100 次工具呼叫、約 1 小時。人類加 AI，或預算更大的攻擊者，可能做得更好。
 - 主要演算法只有 4 個常數。複雜模型只測了一個（289 個參數的 MLP），而且只在沒有防護的情況下測。
-- 沒有測 x64dbg 加 ScyllaHide 這類反反調試外掛。
+- 沒有實測 x64dbg 加 ScyllaHide。依它的 hook 清單推論，很可能完全繞過第 4 層（見階段 9）。
 
 ## 階段 1：HMAC 改成 Ed25519（完成）
 
@@ -426,7 +426,7 @@ v3 的誤判率（50 個模擬用戶 × 1000 次請求）：
 
 限制：
 
-- 沒有測 x64dbg 加 ScyllaHide 這類反反調試外掛。它們會 hook PEB 旗標和 `NtQueryInformationProcess`，很可能讓 API 類的偵測失效，剩下 200 ms 時間差和 `.text` 完整性檢查。
+- 沒有實測 x64dbg 加 ScyllaHide。依它的 hook 清單推論，很可能完全繞過第 4 層（見階段 9）。它們會 hook PEB 旗標和 `NtQueryInformationProcess`，很可能讓 API 類的偵測失效，剩下 200 ms 時間差和 `.text` 完整性檢查。
 - 但在第 5 層 + Ed25519 之後，繞過第 4 層的收穫很小：用戶端沒有演算法也沒有簽章金鑰。debugger 能看到的只有使用者自己的 token，和伺服器本來就會回給他的數值。所以我把時間優先花在 oracle 防護上。
 
 ## 階段 7：降低輸出精度（Sybil 也繞不過的防護？）
@@ -618,3 +618,44 @@ A2 用了不同的探測路線：
 | E、F、G（只用正常隨機輸入） | 不會標記，這符合預期：它們本來就只拿到 1e-3 等級的近似模型 |
 
 原有的誤判率測試在 v4 下維持不變。
+
+## 階段 9：第 4 層面對反反調試
+
+### 在 VM 裡重現
+
+在 FLARE-VM（Clean-hardened 狀態）裡，用同一個用戶端、guest 內的本機後端重跑：
+
+- 正常執行：完整值 `0.2790152624`，伺服器稽核紀錄有一筆運算請求；
+- minidbg：預覽值 `0.5`，**伺服器沒有收到任何運算請求**。被偵測到的用戶端根本不會聯絡後端。
+
+### 陽春的反反調試：只藏 PEB
+
+`minidbg -hide-peb` 在子程序建立時，把 PEB.BeingDebugged 清成 0。這是最基本的反反調試工具會做的事。
+
+| 情況 | `IsDebuggerPresent` | DebugPort | 用戶端結果 |
+|---|---|---|---|
+| 不掛 debugger | 0 | 0 | 完整值 0.2790152624 |
+| minidbg | 1 | 有 | 預覽值 0.5 |
+| minidbg `-hide-peb` | **0** | 有 | **仍是預覽值 0.5** |
+
+第 4 層的 `NtQueryInformationProcess` 三種查詢（DebugPort、DebugFlags、DebugObjectHandle）抓到了只藏 PEB 的 debugger。`verify.ps1` 已經加上這項檢查，ALL CHECKS PASSED。
+
+### x64dbg + ScyllaHide（沒有實測，以下是推論）
+
+VM 裡的 x64dbg 裝了 ScyllaHide，目前的設定檔是「VMProtect x86/x64」，它會 hook：
+
+- `PebBeingDebugged`、`PebHeapFlags`、`PebNtGlobalFlag`
+- `NtQueryInformationProcessHook`
+- `NtQueryObjectHook`、`NtCloseHook`、`NtSetInformationThreadHook`
+
+這正好涵蓋第 4 層全部的 API 類偵測。剩下的兩項是：
+
+- 200 ms 時間差：只要不單步執行就不會觸發；
+- `.text` 完整性：debugger 不改磁碟上的檔案，所以不會觸發。
+
+**所以 ScyllaHide 很可能完全繞過第 4 層。** 沒有實測的原因：
+
+- `headless.exe` 讀到重導向的 stdin 就直接結束，沒辦法用腳本驅動；
+- GUI 版需要 VNC，但 VM 的 VNC 設定在環境建好後已經移除。重新開啟要關機改 vmx，我判斷不值得為了一個預期結果去動使用者的 VM。
+
+這不影響主要結論：第 5 層 + Ed25519 之後，繞過第 4 層只能看到使用者自己的 token，以及伺服器本來就會回給他的數值。

@@ -50,6 +50,7 @@ type Server struct {
 	Priv        ed25519.PrivateKey
 	Grace       time.Duration // offline grace granted per /license/verify; 0 = DefaultGrace
 	Abuse       *Abuse        // per-license rate limit / quota / probe detection; nil = off
+	RoundSig    int           // round returned values to this many significant digits; 0 = full precision
 	FeatureFull string        // feature name that unlocks full precision
 	LicensePath string        // e.g. /license/verify
 	ComputePath string        // e.g. /signal/compute
@@ -140,7 +141,14 @@ func (s *Server) handleCompute(w http.ResponseWriter, r *http.Request) {
 		deny(w)
 		return
 	}
-	value := strconv.FormatFloat(Signal(req.Series), 'g', -1, 64)
+	prec := -1
+	if s.RoundSig > 0 {
+		// Precision is part of the product contract. Fewer digits is the one
+		// oracle defence a Sybil attacker cannot split across licenses
+		// (docs/research-12h.md, stage 7).
+		prec = s.RoundSig
+	}
+	value := strconv.FormatFloat(Signal(req.Series), 'g', prec, 64)
 	writeJSON(w, ComputeResponse{
 		OK:    true,
 		Nonce: req.Nonce,

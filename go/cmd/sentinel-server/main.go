@@ -21,19 +21,24 @@ import (
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8099", "listen address")
-	abuse := flag.String("abuse", "default", "oracle defences: default | off | quota-only")
+	abuse := flag.String("abuse", "default", "oracle defences: default | off | quota-only | stateless")
 	quota := flag.Int("quota", 0, "override daily per-license quota (0 = policy default)")
 	rate := flag.Float64("rate", 0, "override refill rate, requests/second (0 = policy default)")
 	domain := flag.String("domain", "", "accepted series RMS range \"min,max\" (empty = off)")
+	roundSig := flag.Int("round", 0, "round returned values to N significant digits (0 = full precision)")
 	auditPath := flag.String("audit", "", "append one JSON line per compute decision to this file")
 	flag.Parse()
 
 	b := backend.NewDemo()
+	b.RoundSig = *roundSig
 	switch *abuse {
 	case "off":
 		b.Abuse = nil
 	case "quota-only":
 		b.Abuse = &backend.Abuse{DailyQuota: 1000}
+	case "stateless":
+		// Only rules a Sybil attacker cannot split over many licenses.
+		b.Abuse = &backend.Abuse{MinSeries: 8, DomainMinRMS: 0.1, DomainMaxRMS: 100}
 	default:
 		b.Abuse = backend.DefaultAbuse()
 	}

@@ -145,3 +145,13 @@ func TestComputeRateLimitedOverHTTP(t *testing.T) {
 		t.Fatalf("second: %d, want 429", code)
 	}
 }
+
+func TestComputeRoundSig(t *testing.T) {
+	s := newTestServer()
+	s.RoundSig = 6
+	tok := mint(s.Priv, []string{"full"}, time.Now().Add(time.Hour))
+	code, cr := post(t, s.Handler(), s.ComputePath, req(tok, "5555555555555555", time.Now()))
+	if code != 200 || cr.Value != "-0.00628623" {
+		t.Fatalf("code=%d value=%q, want -0.00628623", code, cr.Value)
+	}
+}

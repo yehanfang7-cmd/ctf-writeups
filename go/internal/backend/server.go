@@ -58,7 +58,9 @@ type Server struct {
 	// keyed per-input dither (see quantize). Experiment I6 showed relative
 	// rounding leaks near f≈0; a plain absolute grid leaks at the rounding
 	// boundaries (bisect the input until the output flips).
-	Quantum     float64
+	Quantum float64
+	// Algo overrides the signal function (research only; nil = Signal).
+	Algo        func([]float64) float64
 	FeatureFull string // feature name that unlocks full precision
 	LicensePath string // e.g. /license/verify
 	ComputePath string // e.g. /signal/compute
@@ -156,7 +158,11 @@ func (s *Server) handleCompute(w http.ResponseWriter, r *http.Request) {
 		// (docs/research-12h.md, stage 7).
 		prec = s.RoundSig
 	}
-	v := Signal(req.Series)
+	algo := s.Algo
+	if algo == nil {
+		algo = Signal
+	}
+	v := algo(req.Series)
 	if s.Quantum > 0 {
 		v = s.quantize(v, req.Series)
 	}

@@ -6,17 +6,16 @@
 package license
 
 import (
+	"crypto/ed25519"
 	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"os"
 	"sync/atomic"
 	"time"
 
 	"sentinel/internal/appsecrets"
 	"sentinel/internal/guard"
+	"sentinel/internal/lictoken"
 	"sentinel/internal/vmp"
 )
 
@@ -113,13 +112,11 @@ func (s *State) Observe() {
 // the online path to set the environment trust fragment.
 func guardClean() bool { return guard.Check().Clean() }
 
-// ---- token parsing (demo stand-in for a server-issued, signed grant) ------
+// ---- token parsing --------------------------------------------------------
 
-type claims struct {
-	Sub      string   `json:"sub"`
-	Features []string `json:"features"`
-	Exp      int64    `json:"exp"`
-}
+// claims wraps the shared token claims so feature checks compare against the
+// encrypted appsecrets value without materialising it as a Go string.
+type claims struct{ lictoken.Claims }
 
 func (c *claims) hasFeature(sec appsecrets.Secret) bool {
 	match := false
@@ -134,46 +131,24 @@ func (c *claims) hasFeature(sec appsecrets.Secret) bool {
 	return match
 }
 
-// parseToken validates "<base64url(payload)>.<hex hmac>" where the HMAC key is
-// LICENSE_SALT. In production this stand-in is replaced by verifying the
-// server's asymmetric signature (see online.go / docs/backend-architecture.md).
-func parseToken(token string) (*claims, bool) {
-	dot := -1
-	for i := len(token) - 1; i >= 0; i-- {
-		if token[i] == '.' {
-			dot = i
-			break
+// pubKey is the server's Ed25519 public key. The client can VERIFY tokens and
+// responses with it but can never sign one: the private key exists only in
+// the backend.
+func pubKey() ed25519.PublicKey {
+	var pk ed25519.PublicKey
+	_ = appsecrets.LicenseSigningPubkey.Reveal(func(h []byte) {
+		if b, err := hex.DecodeString(string(h)); err == nil && len(b) == ed25519.PublicKeySize {
+			pk = b
 		}
-	}
-	if dot <= 0 || dot >= len(token)-1 {
-		return nil, false
-	}
-	payloadB64, sigHex := token[:dot], token[dot+1:]
-	payload, err := base64.RawURLEncoding.DecodeString(payloadB64)
-	if err != nil {
-		return nil, false
-	}
-	sig, err := hex.DecodeString(sigHex)
-	if err != nil {
-		return nil, false
-	}
-
-	valid := false
-	_ = appsecrets.LicenseSalt.Reveal(func(key []byte) {
-		m := hmac.New(sha256.New, key)
-		m.Write(payload)
-		valid = hmac.Equal(m.Sum(nil), sig)
 	})
-	if !valid {
-		return nil, false
-	}
+	return pk
+}
 
-	var c claims
-	if err := json.Unmarshal(payload, &c); err != nil {
+// parseToken validates an Ed25519-signed token (lictoken format) and expiry.
+func parseToken(token string) (*claims, bool) {
+	c, ok := lictoken.Parse(pubKey(), token, time.Now())
+	if !ok {
 		return nil, false
 	}
-	if c.Exp != 0 && time.Now().Unix() > c.Exp {
-		return nil, false
-	}
-	return &c, true
+	return &claims{*c}, true
 }

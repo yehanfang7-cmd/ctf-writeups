@@ -1,17 +1,15 @@
 package backend
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
+	"crypto/ed25519"
 	"encoding/json"
 	"math"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
+
+	"sentinel/internal/lictoken"
 )
 
 // Wire format shared with internal/license (client). Kept as plain structs on
@@ -26,7 +24,8 @@ type ComputeRequest struct {
 	Series      []float64 `json:"series"`
 }
 
-// ComputeResponse carries the server-computed value, signed over the nonce.
+// ComputeResponse carries the server-computed value, signed (Ed25519) over
+// lictoken.ComputeCanonical(nonce, fingerprint, value).
 type ComputeResponse struct {
 	OK    bool   `json:"ok"`
 	Nonce string `json:"nonce"`
@@ -40,19 +39,19 @@ const (
 	MaxSeries   = 4096
 	ClockSkew   = 5 * time.Minute
 	nonceMemory = 10 * time.Minute
+	// DefaultGrace is how long a client may run on a cached grant while offline.
+	DefaultGrace = 72 * time.Hour
 )
 
-// Server is the license authority + compute backend.
-//
-// DEMO NOTE: Key is the shared HMAC secret (LICENSE_SALT) used both to verify
-// tokens and to sign responses, because the demo client must validate offline
-// with the same secret. Production replaces this with an asymmetric key pair:
-// the private key stays here, the client only pins the public key.
+// Server is the license authority + compute backend. Priv is the Ed25519
+// signing key: it mints tokens and signs every response. The client only ever
+// holds the matching public key (appsecrets.LicenseSigningPubkey).
 type Server struct {
-	Key         []byte
-	FeatureFull string // feature name that unlocks full precision
-	LicensePath string // e.g. /license/verify
-	ComputePath string // e.g. /signal/compute
+	Priv        ed25519.PrivateKey
+	Grace       time.Duration // offline grace granted per /license/verify; 0 = DefaultGrace
+	FeatureFull string        // feature name that unlocks full precision
+	LicensePath string        // e.g. /license/verify
+	ComputePath string        // e.g. /signal/compute
 	Now         func() time.Time
 
 	mu   sync.Mutex
@@ -95,14 +94,21 @@ func (s *Server) handleLicense(w http.ResponseWriter, r *http.Request) {
 		deny(w)
 		return
 	}
-	// Sign exactly as the client verifies: nonce|features|exp.
-	canonical := req.Nonce + "|" + strings.Join(c.Features, ",") + "|" + strconv.FormatInt(c.Exp, 10)
+	grace := s.Grace
+	if grace <= 0 {
+		grace = DefaultGrace
+	}
+	until := s.now().Add(grace).Unix()
+	if c.Exp != 0 && until > c.Exp {
+		until = c.Exp
+	}
 	writeJSON(w, map[string]any{
 		"ok":       true,
 		"nonce":    req.Nonce,
 		"features": c.Features,
 		"exp":      c.Exp,
-		"sig":      s.sign(canonical),
+		"until":    until,
+		"sig":      lictoken.Sign(s.Priv, lictoken.LicenseCanonical(req.Nonce, req.Fingerprint, c.Features, c.Exp, until)),
 	})
 }
 
@@ -118,7 +124,7 @@ func (s *Server) handleCompute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, ok := s.verifyToken(req.Token)
-	if !ok || !c.has(s.FeatureFull) {
+	if !ok || !c.Has(s.FeatureFull) {
 		deny(w)
 		return
 	}
@@ -127,13 +133,9 @@ func (s *Server) handleCompute(w http.ResponseWriter, r *http.Request) {
 		OK:    true,
 		Nonce: req.Nonce,
 		Value: value,
-		Sig:   s.sign(ComputeCanonical(req.Nonce, value)),
+		Sig:   lictoken.Sign(s.Priv, lictoken.ComputeCanonical(req.Nonce, req.Fingerprint, value)),
 	})
 }
-
-// ComputeCanonical is the exact byte string the compute signature covers.
-// The client re-derives it the same way (internal/license/compute.go).
-func ComputeCanonical(nonce, value string) string { return "compute|" + nonce + "|" + value }
 
 func validSeries(xs []float64) bool {
 	if len(xs) == 0 || len(xs) > MaxSeries {
@@ -175,54 +177,9 @@ func (s *Server) freshRequest(nonce string, ts int64) bool {
 	return true
 }
 
-type claims struct {
-	Sub      string   `json:"sub"`
-	Features []string `json:"features"`
-	Exp      int64    `json:"exp"`
-}
-
-func (c *claims) has(feature string) bool {
-	for _, f := range c.Features {
-		if f == feature {
-			return true
-		}
-	}
-	return false
-}
-
-// verifyToken checks "<base64url(payload)>.<hex hmac>" and expiry.
-func (s *Server) verifyToken(token string) (*claims, bool) {
-	dot := strings.LastIndexByte(token, '.')
-	if dot <= 0 || dot >= len(token)-1 {
-		return nil, false
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(token[:dot])
-	if err != nil {
-		return nil, false
-	}
-	sig, err := hex.DecodeString(token[dot+1:])
-	if err != nil {
-		return nil, false
-	}
-	m := hmac.New(sha256.New, s.Key)
-	m.Write(payload)
-	if !hmac.Equal(m.Sum(nil), sig) {
-		return nil, false
-	}
-	var c claims
-	if json.Unmarshal(payload, &c) != nil {
-		return nil, false
-	}
-	if c.Exp != 0 && s.now().Unix() > c.Exp {
-		return nil, false
-	}
-	return &c, true
-}
-
-func (s *Server) sign(canonical string) string {
-	m := hmac.New(sha256.New, s.Key)
-	m.Write([]byte(canonical))
-	return hex.EncodeToString(m.Sum(nil))
+// verifyToken checks the Ed25519 signature and expiry.
+func (s *Server) verifyToken(token string) (*lictoken.Claims, bool) {
+	return lictoken.Parse(s.Priv.Public().(ed25519.PublicKey), token, s.now())
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {

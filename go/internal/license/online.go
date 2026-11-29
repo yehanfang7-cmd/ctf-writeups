@@ -21,13 +21,13 @@ import (
 
 	"sentinel/internal/appsecrets"
 	"sentinel/internal/device"
+	"sentinel/internal/lictoken"
 )
 
 // This file sketches the layer-5 online protocol. The transport (pinned TLS),
 // the anti-replay nonce, the device binding and the offline-grace cache are real
-// and compile; the server itself is tools/mocklicense for local testing. In
-// production the HMAC "signature" is replaced by the server's asymmetric
-// signature verified against a pinned public key (see docs/backend-architecture.md).
+// and compile; the server is cmd/sentinel-server. Every server response is
+// Ed25519-signed and verified here with the embedded public key only.
 
 // ErrOffline is returned when the server is unreachable AND no valid cached
 // grant exists. It is deliberately vague.
@@ -45,15 +45,20 @@ type verifyResponse struct {
 	Nonce    string   `json:"nonce"` // must echo our nonce (anti-replay)
 	Features []string `json:"features"`
 	Exp      int64    `json:"exp"`
-	Sig      string   `json:"sig"` // hex HMAC over canonical payload
+	Until    int64    `json:"until"` // server-chosen offline-grace deadline
+	Sig      string   `json:"sig"`   // Ed25519 over lictoken.LicenseCanonical
 }
 
+// grant is the offline-grace cache: the server's signed /license/verify
+// response, stored verbatim. The client cannot re-sign it, so hand-editing
+// features, expiry, grace or fingerprint invalidates it.
 type grant struct {
+	Nonce       string   `json:"nonce"`
 	Fingerprint string   `json:"fp"`
 	Features    []string `json:"features"`
-	Exp         int64    `json:"exp"`     // license expiry
-	Until       int64    `json:"until"`   // offline-grace deadline
-	Sig         string   `json:"sig"`     // HMAC over the above
+	Exp         int64    `json:"exp"`
+	Until       int64    `json:"until"`
+	Sig         string   `json:"sig"`
 }
 
 // VerifyOnline checks the license with the server, binding the grant to this
@@ -62,7 +67,7 @@ type grant struct {
 func VerifyOnline(ctx context.Context, token string) (*State, error) {
 	fp := device.Fingerprint()
 
-	resp, err := callServer(ctx, token, fp)
+	resp, nonce, err := callServer(ctx, token, fp)
 	if err != nil {
 		// Network path failed — try the offline grace cache.
 		if g, ok := loadGrant(); ok && g.valid(fp) {
@@ -71,19 +76,21 @@ func VerifyOnline(ctx context.Context, token string) (*State, error) {
 		return nil, ErrOffline
 	}
 
-	// Persist a fresh grant for offline tolerance (default 72h grace).
+	// Persist the signed grant for offline tolerance (server-chosen grace).
 	saveGrant(&grant{
+		Nonce:       nonce,
 		Fingerprint: fp,
 		Features:    resp.Features,
 		Exp:         resp.Exp,
-		Until:       time.Now().Add(72 * time.Hour).Unix(),
+		Until:       resp.Until,
+		Sig:         resp.Sig,
 	})
 	st := stateFromFeatures(resp.Features)
 	st.token = token // only an online-verified state may ask the backend to compute
 	return st, nil
 }
 
-func callServer(ctx context.Context, token, fp string) (*verifyResponse, error) {
+func callServer(ctx context.Context, token, fp string) (*verifyResponse, string, error) {
 	nonce := randNonce()
 	reqBody := verifyRequest{Token: token, Nonce: nonce, Fingerprint: fp, TS: time.Now().Unix()}
 	body, _ := json.Marshal(reqBody)
@@ -91,32 +98,31 @@ func callServer(ctx context.Context, token, fp string) (*verifyResponse, error) 
 	url := endpoint()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	httpResp, err := httpClient().Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer httpResp.Body.Close()
 	if httpResp.StatusCode != http.StatusOK {
-		return nil, errors.New("x")
+		return nil, "", errors.New("x")
 	}
 
 	var vr verifyResponse
 	if err := json.NewDecoder(httpResp.Body).Decode(&vr); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	// Anti-replay: the server must echo our exact nonce.
 	if vr.Nonce != nonce {
-		return nil, errors.New("x")
+		return nil, "", errors.New("x")
 	}
-	// Verify the server signature (HMAC stand-in for an asymmetric signature).
-	if !verifyServerSig(&vr) || !vr.OK {
-		return nil, errors.New("x")
+	if !vr.OK || !lictoken.Verify(pubKey(), lictoken.LicenseCanonical(nonce, fp, vr.Features, vr.Exp, vr.Until), vr.Sig) {
+		return nil, "", errors.New("x")
 	}
-	return &vr, nil
+	return &vr, nonce, nil
 }
 
 func httpClient() *http.Client {
@@ -146,21 +152,6 @@ func pinnedTransport() *http.Transport {
 	}
 }
 
-func verifyServerSig(vr *verifyResponse) bool {
-	canonical := vr.Nonce + "|" + joinFeatures(vr.Features) + "|" + itoa(vr.Exp)
-	sig, err := hex.DecodeString(vr.Sig)
-	if err != nil {
-		return false
-	}
-	ok := false
-	_ = appsecrets.LicenseSalt.Reveal(func(key []byte) {
-		m := hmac.New(sha256.New, key)
-		m.Write([]byte(canonical))
-		ok = hmac.Equal(m.Sum(nil), sig)
-	})
-	return ok
-}
-
 // ---- grant cache ----------------------------------------------------------
 
 func (g *grant) valid(fp string) bool {
@@ -174,23 +165,7 @@ func (g *grant) valid(fp string) bool {
 	if g.Exp != 0 && now > g.Exp {
 		return false
 	}
-	// Verify cache integrity so a user cannot hand-edit features/expiry.
-	want := g.Sig
-	g.Sig = ""
-	ok := hmac.Equal([]byte(want), []byte(g.sign()))
-	g.Sig = want
-	return ok
-}
-
-func (g *grant) sign() string {
-	canonical := g.Fingerprint + "|" + joinFeatures(g.Features) + "|" + itoa(g.Exp) + "|" + itoa(g.Until)
-	var out string
-	_ = appsecrets.LicenseSalt.Reveal(func(key []byte) {
-		m := hmac.New(sha256.New, key)
-		m.Write([]byte(canonical))
-		out = hex.EncodeToString(m.Sum(nil))
-	})
-	return out
+	return lictoken.Verify(pubKey(), lictoken.LicenseCanonical(g.Nonce, g.Fingerprint, g.Features, g.Exp, g.Until), g.Sig)
 }
 
 func grantPath() string {
@@ -202,7 +177,6 @@ func grantPath() string {
 }
 
 func saveGrant(g *grant) {
-	g.Sig = g.sign()
 	p := grantPath()
 	_ = os.MkdirAll(filepath.Dir(p), 0o700)
 	b, _ := json.Marshal(g)

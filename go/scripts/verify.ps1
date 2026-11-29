@@ -114,6 +114,20 @@ $sHits = CoeffHits $serverExe
 Check "coefficients absent from client exe" ($cHits -eq 0) ("client hits=$cHits/4")
 Check "coefficients present in server exe (scan sanity)" ($sHits -eq 4) ("server hits=$sHits/4")
 
+# The server's Ed25519 signing seed must not be in the client either: with it,
+# anyone could mint licenses. (The client embeds only the public key.)
+$seedHex = ([regex]::Match((Get-Content internal/backend/config.go -Raw), 'devSeed = "([0-9a-f]{64})"')).Groups[1].Value
+$seed = [byte[]]::new(32); for ($i = 0; $i -lt 32; $i++) { $seed[$i] = [Convert]::ToByte($seedHex.Substring($i*2,2),16) }
+$seedForms = @($latin1.GetString($seed), $seedHex)   # raw bytes and the hex source form
+function SeedHits([string]$file) {
+  $hay = $latin1.GetString([IO.File]::ReadAllBytes($file))
+  @($seedForms | Where-Object { $hay.Contains($_) }).Count
+}
+$cSeed = SeedHits $exe
+$sSeed = SeedHits $serverExe
+Check "signing key absent from client exe" ($cSeed -eq 0) ("client hits=$cSeed/2")
+Check "signing key present in server exe (scan sanity)" ($sSeed -ge 1) ("server hits=$sSeed/2")
+
 # ---- integrity backfill ----
 Write-Host "==> layer 4 integrity backfill" -ForegroundColor Cyan
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\backfill-integrity.ps1 -Path $exe | Out-Null
@@ -142,10 +156,13 @@ try {
   $off = Signal $exe @("--token",$tok,"--series",$script:series)
   $lic = Signal $exe @("--online","--token",$tok,"--series",$script:series)
   $bad = Signal $exe @("--online","--token","garbage.deadbeef","--series",$script:series)
+  $foreign = (& $go run ./tools/mocklicense mint-foreign 2>$null | Select-Object -Last 1).Trim()
+  $frg = Signal $exe @("--online","--token",$foreign,"--series",$script:series)
   Check "online-licensed (backend) output differs from preview" ($null -ne $lic -and $null -ne $unl -and $lic -ne $unl) ("online=$lic preview=$unl")
   Check "online-licensed output is full precision (not 1/8-quantised)" ($null -ne $lic -and ($lic * 8) -ne [math]::Round($lic * 8)) ("online=$lic")
   Check "offline token gets only the preview (no local algorithm)" ($off -eq $unl) ("offline-token=$off preview=$unl")
   Check "forged token online gets only the preview" ($bad -eq $unl) ("forged=$bad preview=$unl")
+  Check "token signed by a foreign key gets only the preview" ($frg -eq $unl) ("foreign=$frg preview=$unl")
 
   # tamper a .text padding byte -> expect degrade to the preview even online
   $b = [IO.File]::ReadAllBytes($exe)

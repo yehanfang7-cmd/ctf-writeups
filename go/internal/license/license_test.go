@@ -1,29 +1,17 @@
 package license
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
+	"crypto/ed25519"
 	"testing"
 	"time"
 
 	"sentinel/internal/appsecrets"
+	"sentinel/internal/backend" // test-only: the signing key never links into sentinel.exe
+	"sentinel/internal/lictoken"
 )
 
 func mintForTest(features []string) string {
-	payload, _ := json.Marshal(map[string]any{
-		"sub": "t", "features": features,
-		"exp": time.Now().Add(time.Hour).Unix(),
-	})
-	var sig string
-	_ = appsecrets.LicenseSalt.Reveal(func(k []byte) {
-		m := hmac.New(sha256.New, k)
-		m.Write(payload)
-		sig = hex.EncodeToString(m.Sum(nil))
-	})
-	return base64.RawURLEncoding.EncodeToString(payload) + "." + sig
+	return lictoken.Mint(backend.SigningKey(), lictoken.Claims{Sub: "t", Features: features, Exp: time.Now().Add(time.Hour).Unix()})
 }
 
 func TestFullPrecisionWithValidToken(t *testing.T) {
@@ -49,5 +37,21 @@ func TestMissingFeatureRejected(t *testing.T) {
 	// Valid signature but wrong feature -> no full precision.
 	if Verify(mintForTest([]string{"feature.other"})).FullPrecision() {
 		t.Fatal("expected missing feature to be rejected")
+	}
+}
+
+func TestTokenFromOtherKeyRejected(t *testing.T) {
+	// An attacker who fully reverses the client still has only the public key;
+	// a token signed by any other key must not validate.
+	_, foreign, _ := ed25519.GenerateKey(nil)
+	tok := lictoken.Mint(foreign, lictoken.Claims{Sub: "x", Features: []string{appsecrets.FeatureAlgoFull.String()}})
+	if Verify(tok).FullPrecision() {
+		t.Fatal("token signed by a foreign key must be rejected")
+	}
+}
+
+func TestOldHMACTokenFormatRejected(t *testing.T) {
+	if Verify("eyJzdWIiOiJ4In0.00112233445566778899aabbccddeeff").FullPrecision() {
+		t.Fatal("legacy HMAC-format token must be rejected")
 	}
 }

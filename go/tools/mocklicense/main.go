@@ -1,7 +1,6 @@
 // Command mocklicense is a local test double for the layer-5 license server and
-// a token minter. It shares LICENSE_SALT with the client via internal/appsecrets,
-// so tokens/grants it produces validate in the demo. It is a TEST TOOL, never
-// shipped: a real deployment uses a server holding an asymmetric private key.
+// a token minter. It signs with the backend's Ed25519 key (backend.SigningKey),
+// which the client cannot do. It is a TEST TOOL, never shipped.
 //
 // Usage:
 //
@@ -10,11 +9,7 @@
 package main
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
+	"crypto/ed25519"
 	"fmt"
 	"log"
 	"net/http"
@@ -23,16 +18,22 @@ import (
 
 	"sentinel/internal/appsecrets"
 	"sentinel/internal/backend"
+	"sentinel/internal/lictoken"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: mocklicense mint | serve [addr]")
+		fmt.Fprintln(os.Stderr, "usage: mocklicense mint | mint-foreign | serve [addr]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
 	case "mint":
 		fmt.Println(mintToken())
+	case "mint-foreign":
+		// A well-formed token signed by a key that is NOT the server's:
+		// what an attacker could produce after fully reversing the client.
+		_, k, _ := ed25519.GenerateKey(nil)
+		fmt.Println(lictoken.Mint(k, lictoken.Claims{Sub: "attacker", Features: []string{feature()}}))
 	case "serve":
 		addr := ":8099"
 		if len(os.Args) > 2 {
@@ -45,24 +46,15 @@ func main() {
 	}
 }
 
-func salt() []byte {
-	var k []byte
-	_ = appsecrets.LicenseSalt.Reveal(func(b []byte) { k = append([]byte(nil), b...) })
-	return k
-}
-
 func feature() string { return appsecrets.FeatureAlgoFull.String() }
 
-// mintToken builds "<base64url(payload)>.<hex hmac>" accepted by license.parseToken.
+// mintToken returns an Ed25519-signed token accepted by client and server.
 func mintToken() string {
-	payload, _ := json.Marshal(map[string]any{
-		"sub":      "demo-user",
-		"features": []string{feature(), "feature.pro.enabled"},
-		"exp":      time.Now().Add(365 * 24 * time.Hour).Unix(),
+	return lictoken.Mint(backend.SigningKey(), lictoken.Claims{
+		Sub:      "demo-user",
+		Features: []string{feature(), "feature.pro.enabled"},
+		Exp:      time.Now().Add(365 * 24 * time.Hour).Unix(),
 	})
-	m := hmac.New(sha256.New, salt())
-	m.Write(payload)
-	return base64.RawURLEncoding.EncodeToString(payload) + "." + hex.EncodeToString(m.Sum(nil))
 }
 
 // serve runs the real backend (license + compute) for local testing.

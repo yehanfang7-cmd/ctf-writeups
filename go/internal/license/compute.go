@@ -3,9 +3,6 @@ package license
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -13,6 +10,7 @@ import (
 
 	"sentinel/internal/appsecrets"
 	"sentinel/internal/device"
+	"sentinel/internal/lictoken"
 )
 
 // Layer 5: the full-precision algorithm runs on the backend. The client only
@@ -44,10 +42,11 @@ func (s *State) RemoteSignal(ctx context.Context, series []float64) (float64, bo
 		return 0, false
 	}
 	nonce := randNonce()
+	fp := device.Fingerprint()
 	body, _ := json.Marshal(computeRequest{
 		Token:       s.token,
 		Nonce:       nonce,
-		Fingerprint: device.Fingerprint(),
+		Fingerprint: fp,
 		TS:          time.Now().Unix(),
 		Series:      series,
 	})
@@ -69,7 +68,7 @@ func (s *State) RemoteSignal(ctx context.Context, series []float64) (float64, bo
 	if json.NewDecoder(resp.Body).Decode(&cr) != nil || !cr.OK || cr.Nonce != nonce {
 		return 0, false
 	}
-	if !verifyComputeSig(nonce, cr.Value, cr.Sig) {
+	if !lictoken.Verify(pubKey(), lictoken.ComputeCanonical(nonce, fp, cr.Value), cr.Sig) {
 		return 0, false
 	}
 	v, err := strconv.ParseFloat(cr.Value, 64)
@@ -77,19 +76,4 @@ func (s *State) RemoteSignal(ctx context.Context, series []float64) (float64, bo
 		return 0, false
 	}
 	return v, true
-}
-
-// verifyComputeSig must match backend.ComputeCanonical: "compute|nonce|value".
-func verifyComputeSig(nonce, value, sigHex string) bool {
-	sig, err := hex.DecodeString(sigHex)
-	if err != nil {
-		return false
-	}
-	ok := false
-	_ = appsecrets.LicenseSalt.Reveal(func(key []byte) {
-		m := hmac.New(sha256.New, key)
-		m.Write([]byte("compute|" + nonce + "|" + value))
-		ok = hmac.Equal(m.Sum(nil), sig)
-	})
-	return ok
 }

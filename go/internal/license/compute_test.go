@@ -2,7 +2,9 @@ package license
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	"sentinel/internal/appsecrets"
@@ -60,5 +62,30 @@ func TestRemoteSignalServerDown(t *testing.T) {
 	t.Setenv("SENTINEL_API_BASE", "http://127.0.0.1:1") // nothing listens here
 	if _, ok := st.RemoteSignal(context.Background(), series); ok {
 		t.Fatal("expected silent failure when the backend is unreachable")
+	}
+}
+
+func TestOfflineGrantSignedByServer(t *testing.T) {
+	startBackend(t)
+	tok := mintForTest([]string{appsecrets.FeatureAlgoFull.String()})
+	if _, err := VerifyOnline(context.Background(), tok); err != nil {
+		t.Fatalf("VerifyOnline: %v", err)
+	}
+	t.Setenv("SENTINEL_API_BASE", "http://127.0.0.1:1") // go offline
+	st, err := VerifyOnline(context.Background(), tok)
+	if err != nil || !st.FullPrecision() {
+		t.Fatalf("cached grant should carry the license offline: err=%v", err)
+	}
+	if _, ok := st.RemoteSignal(context.Background(), series); ok {
+		t.Fatal("offline grant must not reach the backend")
+	}
+
+	// Hand-editing the cache (extend grace) must invalidate it.
+	g, _ := loadGrant()
+	g.Until += 3600 * 24 * 365
+	b, _ := json.Marshal(g)
+	_ = os.WriteFile(grantPath(), b, 0o600)
+	if _, err := VerifyOnline(context.Background(), tok); err == nil {
+		t.Fatal("tampered grant must be rejected")
 	}
 }

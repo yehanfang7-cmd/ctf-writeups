@@ -83,10 +83,20 @@ func (a *Abuse) now() time.Time {
 	return time.Now()
 }
 
+// SetClock overrides the time source (tests and log replay).
+func (a *Abuse) SetClock(f func() time.Time) { a.clock = f }
+
 // Check decides one compute request and records it.
 func (a *Abuse) Check(sub, fp string, series []float64) Decision {
+	d, _ := a.CheckWhy(sub, fp, series)
+	return d
+}
+
+// CheckWhy is Check plus the internal reason (for audit and research replay;
+// never sent to the client).
+func (a *Abuse) CheckWhy(sub, fp string, series []float64) (Decision, string) {
 	if a == nil {
-		return Allow
+		return Allow, ""
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -101,7 +111,7 @@ func (a *Abuse) Check(sub, fp string, series []float64) Decision {
 	}
 	d, why := a.decide(st, now, fp, series)
 	a.audit(now, sub, fp, len(series), d, why, st)
-	return d
+	return d, why
 }
 
 func (a *Abuse) decide(st *subState, now time.Time, fp string, series []float64) (Decision, string) {

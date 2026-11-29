@@ -129,3 +129,67 @@ func TestAbuseProbeFlag(t *testing.T) {
 		t.Fatal("operator clear lifts the flag")
 	}
 }
+
+// Honest workloads that must not get a license suspended. Edits of a previous
+// input ("what if this one point were different?") are the realistic false
+// positive, so we measure how much of that the detector tolerates.
+func TestAbuseHonestWorkloadsFalsePositives(t *testing.T) {
+	type gen func(r *rand.Rand, prev []float64, i int) []float64
+	walk := func(n int, r *rand.Rand) []float64 {
+		s := make([]float64, n)
+		for i := 1; i < n; i++ {
+			s[i] = s[i-1] + r.NormFloat64()
+		}
+		return s
+	}
+	var long []float64
+	editRate := func(p float64) gen {
+		return func(r *rand.Rand, prev []float64, i int) []float64 {
+			if prev != nil && r.Float64() < p {
+				s := append([]float64(nil), prev...)
+				s[r.Intn(len(s))] += r.NormFloat64()
+				return s
+			}
+			return randSeries(r, 8+r.Intn(56))
+		}
+	}
+	cases := []struct {
+		name     string
+		g        gen
+		mustPass bool
+	}{
+		{"independent random", editRate(0), true},
+		{"sliding window over a walk", func(r *rand.Rand, _ []float64, i int) []float64 {
+			if long == nil {
+				long = walk(5000, r)
+			}
+			return long[i : i+32]
+		}, true},
+		{"10% one-point edits", editRate(0.10), true},
+		{"20% one-point edits", editRate(0.20), false},
+		{"40% one-point edits", editRate(0.40), false},
+	}
+	for _, c := range cases {
+		suspended := 0
+		const users = 50
+		for u := 0; u < users; u++ {
+			a := newAbuse(&fakeClock{time.Unix(1e9, 0)})
+			a.RatePerSec = 0
+			r := rand.New(rand.NewSource(int64(u)))
+			var prev []float64
+			long = nil
+			for i := 0; i < 1000; i++ {
+				s := c.g(r, prev, i)
+				if a.Check("u", "fp", s) == Denied {
+					suspended++
+					break
+				}
+				prev = s
+			}
+		}
+		t.Logf("%-28s suspended %d/%d users within 1000 requests", c.name, suspended, users)
+		if c.mustPass && suspended > 0 {
+			t.Errorf("%s: honest users suspended", c.name)
+		}
+	}
+}

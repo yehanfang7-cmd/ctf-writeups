@@ -2,7 +2,7 @@
 // tools/oracle query log through backend.Abuse (with the logged timestamps) and
 // reports when and why the policy would have stopped that attacker.
 //
-//	abusereplay [-norate] [-noprobe] [-minseries N] [-subs K] queries.log
+//	abusereplay [-norate] [-noprobe] [-minseries N] [-subs K] [-discrete] queries.log
 package main
 
 import (
@@ -26,6 +26,7 @@ func main() {
 	smart := flag.Bool("smart", false, "Sybil assigns each query to a license with no same-length query in its last 50 (defeats per-license near-copy checks)")
 	global := flag.Bool("global", false, "enable cross-license near-copy detection")
 	relSpread := flag.Float64("relspread", 0, "enable MinRelSpread (constant-plus-noise) with this threshold")
+	discrete := flag.Bool("discrete", false, "DiscreteData mode (integer/count products)")
 	flag.Parse()
 
 	a := backend.DefaultAbuse()
@@ -39,6 +40,7 @@ func main() {
 		a.MinSeries = *minSeries
 	}
 	a.MinRelSpread = *relSpread
+	a.DiscreteData = *discrete
 	if *global {
 		a.GlobalWindow, a.MaxCrossCopies = 5000, 5
 	}

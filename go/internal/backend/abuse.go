@@ -48,6 +48,14 @@ type Abuse struct {
 	// max(3, n/LowDiversityDiv) is a designed input (impulses, constants,
 	// ±a Rademacher / binary designs), whatever its length. 0 = off.
 	LowDiversityDiv int
+	// DiscreteData is for products whose real inputs are small integers or
+	// counts, which LowDiversity would flag wholesale (0..5 counts: 50/50
+	// honest users suspended). It replaces LowDiversity with the narrower
+	// designedDiscrete test: at most 2 distinct magnitudes (impulses,
+	// constants, ±a and binary designs) or one value filling all but two
+	// positions. Designs built from 3+ levels then go unflagged, so turn it
+	// on only when the data needs it.
+	DiscreteData bool
 	// MinRelSpread: a series whose std is below this fraction of its RMS is
 	// "a constant plus noise" — the designed input experiment R used to dodge
 	// LowDiversity (prefix-difference probing). 0 = off.
@@ -280,7 +288,11 @@ func (a *Abuse) isProbe(st *subState, series []float64) (probe, designed, cross 
 			return true, true, false
 		}
 	}
-	if a.LowDiversityDiv > 0 && lowDiversity(series, a.LowDiversityDiv) {
+	if a.DiscreteData {
+		if designedDiscrete(series) {
+			return true, true, false
+		}
+	} else if a.LowDiversityDiv > 0 && lowDiversity(series, a.LowDiversityDiv) {
 		return true, true, false
 	}
 	if a.MinRelSpread > 0 && relSpread(series) < a.MinRelSpread {
@@ -348,6 +360,23 @@ func lowDiversity(s []float64, div int) bool {
 		}
 	}
 	return true
+}
+
+// designedDiscrete is the DiscreteData replacement for lowDiversity: s uses
+// at most two distinct magnitudes, or a single value fills at least
+// len(s)-2 positions (an impulse or a near constant).
+func designedDiscrete(s []float64) bool {
+	mags := map[float64]struct{}{}
+	vals := map[float64]int{}
+	top := 0
+	for _, x := range s {
+		mags[math.Abs(x)] = struct{}{}
+		vals[x]++
+		if vals[x] > top {
+			top = vals[x]
+		}
+	}
+	return len(mags) <= 2 || top >= len(s)-2
 }
 
 // affineNearCopy fits s ≈ k·r + c and counts positions whose residual exceeds

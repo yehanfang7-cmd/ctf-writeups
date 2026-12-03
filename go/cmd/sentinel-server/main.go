@@ -28,6 +28,7 @@ func main() {
 	roundSig := flag.Int("round", 0, "round returned values to N significant digits (0 = full precision)")
 	quantum := flag.Float64("quantum", 0, "return values on an absolute grid of this step with keyed dither (0 = off)")
 	algo := flag.String("algo", "signal", "research: signal | mlp")
+	discrete := flag.Bool("discrete", false, "probe detection for integer/count data (Abuse.DiscreteData)")
 	auditPath := flag.String("audit", "", "append one JSON line per compute decision to this file")
 	flag.Parse()
 
@@ -60,6 +61,7 @@ func main() {
 				log.Fatalf("bad -domain: %v", err)
 			}
 		}
+		b.Abuse.DiscreteData = *discrete
 		if *auditPath != "" {
 			f, err := os.OpenFile(*auditPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 			if err != nil {

@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"math"
 	"bytes"
 	"fmt"
 	"math/rand"
@@ -168,8 +169,8 @@ func TestAbuseHonestWorkloadsFalsePositives(t *testing.T) {
 		}, true},
 		{"10% one-point edits", editRate(0.10), true},
 		// Known limitation: low-diversity data (small integer counts) looks
-		// like a designed input. Products with such data must set
-		// LowDiversityDiv = 0 or rely on the other signals.
+		// like a designed input. Products with such data set DiscreteData
+		// (TestAbuseDiscreteDataFalsePositives).
 		{"small integer counts 0..5", func(r *rand.Rand, _ []float64, i int) []float64 {
 			s := make([]float64, 8+r.Intn(56))
 			for j := range s {
@@ -290,6 +291,85 @@ func TestAbuseRelSpreadTradeoff(t *testing.T) {
 				}
 			}
 			t.Logf("MinRelSpread=%-5g %-34s flagged as designed: %4d/2000", th, name, hit)
+		}
+	}
+}
+
+// DiscreteData trades coverage of multi-level designs for not suspending
+// honest users whose data is small integers / counts (docs/research-12h.md,
+// "DiscreteData").
+func TestAbuseDiscreteDataFalsePositives(t *testing.T) {
+	poisson := func(r *rand.Rand, lam float64) float64 {
+		l, k, p := math.Exp(-lam), 0, 1.0
+		for {
+			p *= r.Float64()
+			if p <= l {
+				return float64(k)
+			}
+			k++
+		}
+	}
+	counts := func(f func(r *rand.Rand) float64) func(r *rand.Rand) []float64 {
+		return func(r *rand.Rand) []float64 {
+			s := make([]float64, 8+r.Intn(56))
+			for j := range s {
+				s[j] = f(r)
+			}
+			return s
+		}
+	}
+	cases := []struct {
+		name     string
+		g        func(r *rand.Rand) []float64
+		discrete bool
+		maxSusp  int
+	}{
+		{"uniform counts 0..5, default", counts(func(r *rand.Rand) float64 { return float64(r.Intn(6)) }), false, 50},
+		{"uniform counts 0..5, discrete", counts(func(r *rand.Rand) float64 { return float64(r.Intn(6)) }), true, 0},
+		{"poisson(3) counts, discrete", counts(func(r *rand.Rand) float64 { return poisson(r, 3) }), true, 0},
+		{"poisson(1) counts, discrete", counts(func(r *rand.Rand) float64 { return poisson(r, 1) }), true, 50},
+		{"poisson(0.3) sparse, discrete", counts(func(r *rand.Rand) float64 { return poisson(r, 0.3) }), true, 50},
+		{"real-valued random, discrete", func(r *rand.Rand) []float64 { return randSeries(r, 8+r.Intn(56)) }, true, 0},
+	}
+	for _, c := range cases {
+		suspended, designed := 0, 0
+		const users = 50
+		for u := 0; u < users; u++ {
+			a := newAbuse(&fakeClock{time.Unix(1e9, 0)})
+			a.RatePerSec = 0
+			a.DiscreteData = c.discrete
+			r := rand.New(rand.NewSource(int64(u)))
+			for i := 0; i < 1000; i++ {
+				s := c.g(r)
+				if c.discrete && designedDiscrete(s) || !c.discrete && lowDiversity(s, a.LowDiversityDiv) {
+					designed++
+				}
+				if a.Check("u", "fp", s) == Denied {
+					suspended++
+					break
+				}
+			}
+		}
+		t.Logf("%-32s suspended %2d/%d  (designed-input rate %.2f%%)", c.name, suspended, users, 100*float64(designed)/float64(users*1000))
+		if suspended > c.maxSusp {
+			t.Errorf("%s: %d users suspended, want <= %d", c.name, suspended, c.maxSusp)
+		}
+	}
+}
+
+func TestDesignedDiscrete(t *testing.T) {
+	for _, c := range []struct {
+		s    []float64
+		want bool
+	}{
+		{[]float64{0, 0, 0, 1, 0, 0, 0, 0}, true},     // impulse
+		{[]float64{1, -1, 1, 1, -1, -1, 1, -1}, true}, // Rademacher
+		{[]float64{0, 2, 2, 0, 2, 0, 0, 2}, true},     // binary design
+		{[]float64{3, 3, 3, 3, 3, 3, 7, 1}, true},     // near constant
+		{[]float64{0, 1, 2, 3, 4, 5, 2, 1}, false},    // ordinary counts
+	} {
+		if got := designedDiscrete(c.s); got != c.want {
+			t.Errorf("designedDiscrete(%v) = %v, want %v", c.s, got, c.want)
 		}
 	}
 }

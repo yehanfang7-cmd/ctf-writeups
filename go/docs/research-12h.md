@@ -86,7 +86,7 @@
 - 大多數條件只跑了一位分析員。有重複的：A 重現（兩次都逐位元複製）；F 不穩定（一次沒被抓，一次第 34 個請求就被停權）；建議組合 R/R2 在 1e-3 分別是 37 和 123，所以知道規則的單一授權攻擊者大致落在 1e-3 等級，各實驗之間的差距多半是攻擊者本身的變異。
 - 每位分析員只有 80～100 次工具呼叫、約 1 小時。人類加 AI，或預算更大的攻擊者，可能做得更好。
 - 主要演算法只有 4 個常數。複雜模型只測了一個（289 個參數的 MLP），測了「無防護」（M）和「v3、不知道規則」（MV）兩種條件。
-- 沒有實測 x64dbg 加 ScyllaHide。依它的 hook 清單推論，很可能完全繞過第 4 層（見階段 9）。
+- ScyllaHide 已在 2026-12-03 補測：**完全繞過第 4 層**，有授權的用戶端在 debugger 底下拿到完整值（見階段 9）。
 
 ## 階段 1：HMAC 改成 Ed25519（完成）
 
@@ -426,7 +426,7 @@ v3 的誤判率（50 個模擬用戶 × 1000 次請求）：
 
 限制：
 
-- 沒有實測 x64dbg 加 ScyllaHide。依它的 hook 清單推論，很可能完全繞過第 4 層（見階段 9）。它們會 hook PEB 旗標和 `NtQueryInformationProcess`，很可能讓 API 類的偵測失效，剩下 200 ms 時間差和 `.text` 完整性檢查。
+- ScyllaHide 已在 2026-12-03 補測（見階段 9）：hook 掉 PEB 旗標和 `NtQueryInformationProcess` 之後，第 4 層全部 API 類偵測都失效。剩下的 200 ms 時間差和 `.text` 完整性檢查，在不單步、不改檔的情況下都不會觸發。
 - 但在第 5 層 + Ed25519 之後，繞過第 4 層的收穫很小：用戶端沒有演算法也沒有簽章金鑰。debugger 能看到的只有使用者自己的 token，和伺服器本來就會回給他的數值。所以我把時間優先花在 oracle 防護上。
 
 ## 階段 7：降低輸出精度（Sybil 也繞不過的防護？）
@@ -640,7 +640,7 @@ A2 用了不同的探測路線：
 
 第 4 層的 `NtQueryInformationProcess` 三種查詢（DebugPort、DebugFlags、DebugObjectHandle）抓到了只藏 PEB 的 debugger。`verify.ps1` 已經加上這項檢查，ALL CHECKS PASSED。
 
-### x64dbg + ScyllaHide（沒有實測，以下是推論）
+### x64dbg + ScyllaHide（研究期間只有推論，下一節是 2026-12-03 的實測）
 
 VM 裡的 x64dbg 裝了 ScyllaHide，目前的設定檔是「VMProtect x86/x64」，它會 hook：
 
@@ -653,10 +653,51 @@ VM 裡的 x64dbg 裝了 ScyllaHide，目前的設定檔是「VMProtect x86/x64�
 - 200 ms 時間差：只要不單步執行就不會觸發；
 - `.text` 完整性：debugger 不改磁碟上的檔案，所以不會觸發。
 
-**所以 ScyllaHide 很可能完全繞過第 4 層。** 沒有實測的原因：
+**所以 ScyllaHide 很可能完全繞過第 4 層。** 研究期間沒有實測的原因：
 
 - `headless.exe` 讀到重導向的 stdin 就直接結束，沒辦法用腳本驅動；
 - GUI 版需要 VNC，但 VM 的 VNC 設定在環境建好後已經移除。重新開啟要關機改 vmx，我判斷不值得為了一個預期結果去動使用者的 VM。
+
+### ScyllaHide 實測（2026-12-03 補做）
+
+**做法。** 不用 GUI 也不用 VNC：
+
+- `minidbg -inject "<cmd>"` 在載入器斷點暫停主執行緒，執行注入器，等它結束再恢復。這和 x64dbg 外掛注入 ScyllaHide 的時機相同。
+- 注入器用官方 release ScyllaHide v1.4 的 `InjectorCLIx64.exe pid:{pid} HookLibraryx64.dll nowait`，設定檔是預設的「VMProtect x86/x64」。release 檔案 `ScyllaHide_2023-03-24_13-03.zip` 的 SHA-256 是 `edeb0dd2…dcb7404`。
+- `tools/dbgprobe` 用和第 4 層相同的呼叫，逐項印出每一項偵測的結果。
+- 在 FLARE-VM（Win10 22H2，19045）裡執行，後端也跑在 guest 內，並開啟稽核紀錄來數運算請求。
+
+**逐項偵測結果**（hit = 判定有 debugger）：
+
+| 偵測項目 | 不掛 | minidbg | `-hide-peb` | **ScyllaHide** |
+|---|---|---|---|---|
+| `IsDebuggerPresent` | 否 | hit | 否 | **否** |
+| `CheckRemoteDebuggerPresent` | 否 | hit | hit | **否** |
+| ProcessDebugPort | 0 | hit | hit | **0** |
+| ProcessDebugFlags | 1 | hit | hit | **1** |
+| ProcessDebugObjectHandle | 無（0xC0000353） | hit | hit | **無（0xC0000353）** |
+| 時間差（門檻 200 ms） | 0.33 ms | 0.47 ms | 0.33 ms | 0.67 ms |
+
+ScyllaHide 底下的每一項結果，都和「不掛 debugger」一模一樣，連 `NtQueryInformationProcess` 回傳的錯誤碼都偽造成相同的值。
+
+**用戶端結果**（series `1..8`）：
+
+| 情況 | 輸出 | 後端收到的運算請求 |
+|---|---|---|
+| 不掛 | 完整值 0.2223750931 | 1 |
+| minidbg | 預覽值 0.875 | 0 |
+| `-hide-peb` | 預覽值 0.875 | 0 |
+| **ScyllaHide**（跑 2 次） | **完整值 0.2223750931** | **1** |
+
+**結論：推論成立。** 現成的反反調試工具只要一行指令，就能讓第 4 層的 debugger 偵測完全失效。第 4 層對「手動掛 debugger 看看」的分析者有用，對知道要開 ScyllaHide 的人沒有作用。
+
+要擋這種工具，用戶端可以再做的事（研究結論，沒有實作）：
+
+- 檢查 ntdll 裡 `NtQueryInformationProcess` 等函式開頭有沒有被改成跳轉，也就是偵測 inline hook。
+- 改用直接 syscall，不經過被 hook 的 ntdll 函式。
+- 但這些都是可以再被繞過的軍備競賽，ScyllaHide 本身就有對應選項。
+
+所以這個結果再次支持主要結論：要保護的東西必須放在伺服器上。
 
 這不影響主要結論：第 5 層 + Ed25519 之後，繞過第 4 層只能看到使用者自己的 token，以及伺服器本來就會回給他的數值。
 

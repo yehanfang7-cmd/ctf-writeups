@@ -23,12 +23,16 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: mocklicense mint | mint-foreign | serve [addr]")
+		fmt.Fprintln(os.Stderr, "usage: mocklicense mint [sub] | mint-foreign | serve [addr]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
 	case "mint":
-		fmt.Println(mintToken())
+		sub := "demo-user"
+		if len(os.Args) > 2 {
+			sub = os.Args[2] // research: distinct licenses for Sybil experiments
+		}
+		fmt.Println(mintToken(sub))
 	case "mint-foreign":
 		// A well-formed token signed by a key that is NOT the server's:
 		// what an attacker could produce after fully reversing the client.
@@ -49,9 +53,9 @@ func main() {
 func feature() string { return appsecrets.FeatureAlgoFull.String() }
 
 // mintToken returns an Ed25519-signed token accepted by client and server.
-func mintToken() string {
+func mintToken(sub string) string {
 	return lictoken.Mint(backend.SigningKey(), lictoken.Claims{
-		Sub:      "demo-user",
+		Sub:      sub,
 		Features: []string{feature(), "feature.pro.enabled"},
 		Exp:      time.Now().Add(365 * 24 * time.Hour).Unix(),
 	})

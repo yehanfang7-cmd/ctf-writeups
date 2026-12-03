@@ -373,3 +373,46 @@ func TestDesignedDiscrete(t *testing.T) {
 		}
 	}
 }
+
+// CrossIgnorePopular: shared public data (with edits) must not trip
+// cross-copy detection, while a two-license paired finite-difference attack
+// (fresh random base on one license, one-point edit on the other) still does.
+func TestAbuseCrossIgnorePopular(t *testing.T) {
+	newA := func() *Abuse {
+		a := newAbuse(&fakeClock{time.Unix(1e9, 0)})
+		a.RatePerSec, a.DailyQuota = 0, 0
+		a.GlobalWindow, a.MaxCrossCopies, a.CrossIgnorePopular = 5000, 5, 2
+		return a
+	}
+	a := newA()
+	r := rand.New(rand.NewSource(7))
+	pool := make([][]float64, 50)
+	for i := range pool {
+		pool[i] = randSeries(r, 8+r.Intn(56))
+	}
+	for i := 0; i < 20000; i++ {
+		u := fmt.Sprintf("user%d", r.Intn(40))
+		s := randSeries(r, 8+r.Intn(56))
+		if r.Float64() < 0.5 {
+			s = append([]float64(nil), pool[r.Intn(len(pool))]...)
+			if r.Float64() < 0.3 {
+				s[r.Intn(len(s))] += r.NormFloat64()
+			}
+		}
+		if d, why := a.CheckWhy(u, u, s); d == Denied {
+			t.Fatalf("shared data user suspended at request %d: %s", i, why)
+		}
+	}
+
+	a = newA()
+	for i := 0; i < 100; i++ {
+		b := randSeries(r, 8+r.Intn(56))
+		e := append([]float64(nil), b...)
+		e[r.Intn(len(e))] += 0.5
+		a.Check("lic-a", "a", b)
+		if a.Check("lic-b", "b", e) == Denied {
+			return
+		}
+	}
+	t.Fatal("paired two-license attack not detected")
+}

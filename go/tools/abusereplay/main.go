@@ -27,6 +27,8 @@ func main() {
 	global := flag.Bool("global", false, "enable cross-license near-copy detection")
 	relSpread := flag.Float64("relspread", 0, "enable MinRelSpread (constant-plus-noise) with this threshold")
 	discrete := flag.Bool("discrete", false, "DiscreteData mode (integer/count products)")
+	minSamples := flag.Int("minsamples", 0, "ProbeMinSamples (0 = policy default, ProbeWindow/2)")
+	popular := flag.Int("popular", 0, "with -global: ignore cross copies of bases sent by >= N other licenses")
 	flag.Parse()
 
 	a := backend.DefaultAbuse()
@@ -41,8 +43,10 @@ func main() {
 	}
 	a.MinRelSpread = *relSpread
 	a.DiscreteData = *discrete
+	a.ProbeMinSamples = *minSamples
 	if *global {
 		a.GlobalWindow, a.MaxCrossCopies = 5000, 5
+		a.CrossIgnorePopular = *popular
 	}
 	var now time.Time
 	lastLens := make([][]int, *subs)

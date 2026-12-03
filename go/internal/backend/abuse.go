@@ -68,6 +68,11 @@ type Abuse struct {
 	MaxProbes   int
 	ProbeWindow int
 	ProbeRatio  float64
+	// ProbeMinSamples is how many requests a license must have in its window
+	// before ProbeRatio is checked (0 = ProbeWindow/2). Every license gets
+	// this many requests "for free", which is what a Sybil attacker spends
+	// (docs/research-12h.md, "Sybil floor").
+	ProbeMinSamples int
 	// GlobalWindow > 0 also compares each request against the last
 	// GlobalWindow requests of ALL licenses, so a Sybil attacker cannot hide
 	// related probes by spreading them over many licenses. 0 = off.
@@ -76,6 +81,11 @@ type Abuse struct {
 	// licenses' inputs. Kept low because a Sybil attacker splits every
 	// per-license budget k ways. 0 = off.
 	MaxCrossCopies int
+	// CrossIgnorePopular > 0 skips cross copies whose base series was sent,
+	// exactly, by at least this many OTHER licenses in the global window:
+	// that is shared public data, not an attacker's fresh probe base. Aimed
+	// at the shared-dataset false positives of plain cross-copy detection.
+	CrossIgnorePopular int
 	// Audit receives one JSON line per decision (nil = no audit).
 	Audit io.Writer
 
@@ -236,7 +246,11 @@ func (a *Abuse) decide(st *subState, now time.Time, fp string, series []float64)
 			st.probes[st.next] = probe
 			st.next = (st.next + 1) % a.ProbeWindow
 		}
-		if len(st.probes) >= a.ProbeWindow/2 {
+		minSamples := a.ProbeMinSamples
+		if minSamples <= 0 {
+			minSamples = a.ProbeWindow / 2
+		}
+		if len(st.probes) >= minSamples {
 			n := 0
 			for _, p := range st.probes {
 				if p {
@@ -307,10 +321,66 @@ func (a *Abuse) isProbe(st *subState, series []float64) (probe, designed, cross 
 		// A near copy of ANOTHER license's recent input is what a Sybil
 		// attacker produces and honest users almost never do.
 		if g.sub != st.sub && len(g.series) == len(series) && affineNearCopy(g.series, series, a.ProbeMaxDiff, a.ProbeRelTol) {
+			if a.CrossIgnorePopular > 0 && a.nearPopular(series, st.sub) {
+				break // shared public data (or an edit of it), not a fresh base
+			}
 			return true, false, true
 		}
 	}
 	return false, false, false
+}
+
+// nearPopular reports whether s equals, differs in at most ProbeMaxDiff
+// positions from, or is an affine near copy of, a
+// series that at least CrossIgnorePopular other licenses sent exactly.
+func (a *Abuse) nearPopular(s []float64, self string) bool {
+	for _, g := range a.global {
+		if g.sub == self || len(g.series) != len(s) {
+			continue
+		}
+		if rawDiff(g.series, s) > a.ProbeMaxDiff && !affineNearCopy(g.series, s, a.ProbeMaxDiff, a.ProbeRelTol) {
+			continue
+		}
+		if a.popularity(g.series, self) >= a.CrossIgnorePopular {
+			return true
+		}
+	}
+	return false
+}
+
+// rawDiff counts positions where x and y differ (same length).
+func rawDiff(x, y []float64) int {
+	d := 0
+	for i := range x {
+		if x[i] != y[i] {
+			d++
+		}
+	}
+	return d
+}
+
+func equalSeries(x, y []float64) bool {
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// popularity counts the distinct licenses other than self that sent exactly s
+// within the global window.
+func (a *Abuse) popularity(s []float64, self string) int {
+	subs := map[string]bool{}
+	for _, g := range a.global {
+		if g.sub == self || subs[g.sub] || len(g.series) != len(s) {
+			continue
+		}
+		if equalSeries(g.series, s) {
+			subs[g.sub] = true
+		}
+	}
+	return len(subs)
 }
 
 func (a *Abuse) remember(sub string, series []float64) {

@@ -28,6 +28,8 @@ func main() {
 	relSpread := flag.Float64("relspread", 0, "enable MinRelSpread (constant-plus-noise) with this threshold")
 	discrete := flag.Bool("discrete", false, "DiscreteData mode (integer/count products)")
 	minSamples := flag.Int("minsamples", 0, "ProbeMinSamples (0 = policy default, ProbeWindow/2)")
+	tagged := flag.Bool("tagged", false, "the 4th tab-separated field of each line names the license (multi-license logs)")
+	maxCross := flag.Int("maxcross", 5, "with -global: MaxCrossCopies")
 	popular := flag.Int("popular", 0, "with -global: ignore cross copies of bases sent by >= N other licenses")
 	flag.Parse()
 
@@ -45,7 +47,7 @@ func main() {
 	a.DiscreteData = *discrete
 	a.ProbeMinSamples = *minSamples
 	if *global {
-		a.GlobalWindow, a.MaxCrossCopies = 5000, 5
+		a.GlobalWindow, a.MaxCrossCopies = 5000, *maxCross
 		a.CrossIgnorePopular = *popular
 	}
 	var now time.Time
@@ -82,6 +84,9 @@ func main() {
 			lastLens[idx] = lastLens[idx][1:]
 		}
 		sub := fmt.Sprintf("attacker-%d", idx)
+		if p := strings.Split(sc.Text(), "	"); *tagged && len(p) >= 4 {
+			sub = p[3]
+		}
 		d, why := a.CheckWhy(sub, sub, s)
 		if d == backend.Allow {
 			allowed++

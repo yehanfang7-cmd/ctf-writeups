@@ -29,6 +29,8 @@ func main() {
 	quantum := flag.Float64("quantum", 0, "return values on an absolute grid of this step with keyed dither (0 = off)")
 	algo := flag.String("algo", "signal", "research: signal | mlp")
 	discrete := flag.Bool("discrete", false, "probe detection for integer/count data (Abuse.DiscreteData)")
+	cross := flag.Int("cross", 0, "cross-license near-copy detection: flag after N copies (0 = off; GlobalWindow 5000)")
+	crossPopular := flag.Int("cross-popular", 0, "with -cross: ignore bases sent by >= N other licenses (shared public data)")
 	auditPath := flag.String("audit", "", "append one JSON line per compute decision to this file")
 	flag.Parse()
 
@@ -62,6 +64,10 @@ func main() {
 			}
 		}
 		b.Abuse.DiscreteData = *discrete
+		if *cross > 0 {
+			b.Abuse.GlobalWindow, b.Abuse.MaxCrossCopies = 5000, *cross
+			b.Abuse.CrossIgnorePopular = *crossPopular
+		}
 		if *auditPath != "" {
 			f, err := os.OpenFile(*auditPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 			if err != nil {
